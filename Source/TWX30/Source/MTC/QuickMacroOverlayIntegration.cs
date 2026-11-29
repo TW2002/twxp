@@ -33,7 +33,7 @@ public partial class MainWindow
 
         var overlay = new QuickMacroPlayOverlay(
             macroText,
-            UiSize(QuickMacroOverlayBaseWidth),
+            GetQuickMacroOverlayWidth(owner),
             UiSize(QuickMacroOverlayBaseHeight),
             UiFontSize(11.5),
             (macro, count) => ExecuteInOptionalMtcTabSessionAsync(owner, () => PlayQuickMacroOverlayAsync(macro, count)),
@@ -75,7 +75,11 @@ public partial class MainWindow
             overlay.IsVisible = visible;
             anyVisible |= visible;
             if (visible)
+            {
                 overlay.ZIndex = 1100;
+                if (_useCommandDeckSkin)
+                    PositionQuickMacroOverlay(overlay);
+            }
         }
 
         _quickMacroOverlayLayer.IsVisible = anyVisible;
@@ -85,11 +89,39 @@ public partial class MainWindow
     private void ClampQuickMacroOverlays()
     {
         foreach (QuickMacroPlayOverlay overlay in _mtcTabs.Select(tab => tab.QuickMacroPlayOverlay).OfType<QuickMacroPlayOverlay>())
-            ClampQuickMacroOverlay(overlay);
+        {
+            if (_useCommandDeckSkin)
+                PositionQuickMacroOverlay(overlay);
+            else
+                ClampQuickMacroOverlay(overlay);
+        }
+    }
+
+    private double GetQuickMacroOverlayWidth(MtcTabPrototype owner)
+    {
+        double width = UiSize(QuickMacroOverlayBaseWidth);
+        if (_useCommandDeckSkin && _commandDeckConsoles.TryGetValue(owner.Id, out var console) && console.Bounds.Width > 0)
+            width = Math.Min(width, Math.Max(UiSize(240), console.Bounds.Width - UiSize(12)));
+        return width;
     }
 
     private void PositionQuickMacroOverlay(QuickMacroPlayOverlay overlay)
     {
+        if (_useCommandDeckSkin)
+        {
+            MtcTabPrototype? owner = _mtcTabs.FirstOrDefault(tab => ReferenceEquals(tab.QuickMacroPlayOverlay, overlay));
+            if (owner != null && _commandDeckConsoles.TryGetValue(owner.Id, out var console) &&
+                console.IsVisible && console.TranslatePoint(default, _quickMacroOverlayLayer) is Point anchor)
+            {
+                overlay.SetFrameWidth(GetQuickMacroOverlayWidth(owner));
+                Canvas.SetLeft(overlay, anchor.X + (console.Bounds.Width - overlay.Width) / 2);
+                Canvas.SetTop(overlay, anchor.Y + UiSize(4));
+                ClampQuickMacroOverlay(overlay);
+                return;
+            }
+        }
+
+        overlay.SetFrameWidth(UiSize(QuickMacroOverlayBaseWidth));
         double width = overlay.Width;
         double height = overlay.Height;
         double layerWidth = _quickMacroOverlayLayer.Bounds.Width > 0 ? _quickMacroOverlayLayer.Bounds.Width : Bounds.Width;
@@ -147,7 +179,7 @@ public partial class MainWindow
             return null;
         }
 
-        string? error = await PlayTemporaryMacroBurstAsync([macroBytes], Math.Clamp(count, 1, 1000));
+        string? error = await PlayTemporaryMacroBurstAsync([macroBytes], count);
         if (!string.IsNullOrWhiteSpace(error))
             ShowMacroNotice(error);
         return null;

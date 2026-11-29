@@ -28,7 +28,10 @@ def install_root() -> Path:
         return _normalized(override)
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parents[1]
+    app = Path(__file__).resolve().parents[1]
+    if app.name == "app" and (app / "twxdb-mcp.py").is_file():
+        return app.parent
+    return app
 
 
 def _windows_program_dir() -> Path | None:
@@ -79,7 +82,7 @@ def _configured_program_dir(candidate: Path) -> Path:
 
 def _program_dir_from_install() -> Path | None:
     root = install_root()
-    if root.name.lower() != "twxdb-assistant" or root.parent.name.lower() != "tools":
+    if root.name.lower() != "twxdb-assistant" or root.parent.name.lower() not in ("bin", "tools"):
         return None
     return root.parent.parent
 
@@ -124,10 +127,19 @@ def resolve_model() -> Path:
     if override:
         return _normalized(override)
 
-    bundled = install_root() / "model" / "twxdb-assistant-q4_k_m.gguf"
+    filename = "twxdb-assistant-q4_k_m.gguf"
+    installed = resolve_program_dir() / "models" / filename
+    if installed.is_file():
+        return installed
+    packaged_program_dir = _program_dir_from_install()
+    if packaged_program_dir is not None:
+        packaged = packaged_program_dir / "models" / filename
+        if packaged.is_file():
+            return packaged
+    bundled = install_root() / "model" / filename
     if bundled.is_file():
         return bundled
-    return Path(__file__).resolve().parents[1] / "artifacts" / "twxdb-assistant-q4_k_m.gguf"
+    return Path(__file__).resolve().parents[1] / "artifacts" / filename
 
 
 def resolve_llama_server() -> Path:
@@ -147,3 +159,22 @@ def resolve_llama_server() -> Path:
         "llama-server was not found in the TWXDB Assistant runtime or PATH; "
         "set TWXDB_LLAMA_SERVER to override it"
     )
+
+
+def resolve_gpu_llama_server() -> Path | None:
+    if os.environ.get("TWXDB_LLAMA_SERVER"):
+        return None
+    executable = "llama-server.exe" if os.name == "nt" else "llama-server"
+    bundled = install_root() / "runtime" / "llama-gpu" / executable
+    return bundled if bundled.is_file() else None
+
+
+def resolve_compute_mode() -> str:
+    override = os.environ.get("TWXDB_COMPUTE", "").strip().lower()
+    if override in ("auto", "cpu"):
+        return override
+    try:
+        settings = ET.parse(resolve_program_dir() / "mtc-assistant.xml").getroot()
+        return "cpu" if settings.findtext("Compute") == "cpu" else "auto"
+    except (OSError, ET.ParseError, ValueError):
+        return "auto"

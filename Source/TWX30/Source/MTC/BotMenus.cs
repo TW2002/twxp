@@ -159,6 +159,13 @@ public partial class MainWindow
         };
         listenItem.Click += (_, _) => _ = ExecuteInActiveMtcTabSessionAsync(() => ToggleProxyListenerAsync(!listenerActive));
         items.Add(listenItem);
+        var rpcItem = new MenuItem { Header = "_JSON-RPC", IsEnabled = CurrentMtcTabContext() is { IsLiveSession: true } };
+        if (CurrentMtcTabContext() is { } rpcTab)
+        {
+            rpcItem.ItemsSource = BuildProxyJsonRpcMenuItems(rpcTab);
+            rpcItem.SubmenuOpened += (_, _) => rpcItem.ItemsSource = BuildProxyJsonRpcMenuItems(rpcTab);
+        }
+        items.Add(rpcItem);
         items.Add(new Separator());
 
         var advancedSettings = new MenuItem { Header = "_Advanced Settings…", IsEnabled = true };
@@ -433,17 +440,31 @@ public partial class MainWindow
 
     private List<object> BuildAiMenuItems()
     {
-        var gameAgentItem = new MenuItem { Header = "_Game Agent" };
+        var gameAgentItem = new MenuItem { Header = "_MTC Assistant" };
         gameAgentItem.Click += (_, _) => ExecuteInActiveMtcTabSession(OpenGameAgentWindow);
-        var configureItem = new MenuItem { Header = "_Configure Game Agent..." };
+        var configureItem = new MenuItem { Header = "_Configure MTC Assistant..." };
         configureItem.Click += (_, _) => _ = ExecuteInActiveMtcTabSessionAsync(ConfigureGameAgentAsync);
         var replayItem = new MenuItem { Header = "Game Agent _Replay..." };
         replayItem.Click += (_, _) => _ = ExecuteInActiveMtcTabSessionAsync(OpenGameAgentReplayWindowAsync);
+        var tacticalItem = new MenuItem
+        {
+            Header = "Command Deck: Show _Tactical Map instead",
+            ToggleType = MenuItemToggleType.CheckBox,
+            IsChecked = _appPrefs.CommandDeckShowTacticalMap,
+        };
+        tacticalItem.Click += (_, _) =>
+        {
+            _appPrefs.CommandDeckShowTacticalMap = tacticalItem.IsChecked;
+            _appPrefs.Save();
+            RefreshCommandDeckSidebars();
+            RefreshCommandDeckTacticalContext();
+        };
 
         var items = new List<object>
         {
             gameAgentItem,
             configureItem,
+            tacticalItem,
             replayItem,
         };
         return items;

@@ -97,13 +97,15 @@ internal sealed class mombotService
     private Action<string>? _clientMessagePublisher;
     private mombotConfig _config = new();
     private readonly HashSet<string> _authorizedUsers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, string> _commandAliases = new(StringComparer.OrdinalIgnoreCase);
+    private volatile Dictionary<string, string> _commandAliases = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, mombotTransientModeRestore> _transientModeRestores = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _outboundLineLock = new();
     private readonly StringBuilder _outboundLineBuffer = new();
     private readonly Dictionary<string, mombotSelfCommandPairState> _selfCommandPairs = new(StringComparer.OrdinalIgnoreCase);
     private object? _lastOutboundDispatchIdentity;
     private readonly Core.TwxRuntimeContext _runtimeContext;
+    private int _commandsInProgress;
+    internal bool CommandInProgress => Volatile.Read(ref _commandsInProgress) != 0;
 
     private const long OutboundSelfCommandEchoLifetimeTicks = 30 * TimeSpan.TicksPerSecond;
 
@@ -851,6 +853,13 @@ internal sealed class mombotService
 
     private mombotDispatchResult ExecuteCommandContext(mombotCommandContext dispatchContext)
     {
+        Interlocked.Increment(ref _commandsInProgress);
+        try { return DispatchCommandContext(dispatchContext); }
+        finally { Interlocked.Decrement(ref _commandsInProgress); }
+    }
+
+    private mombotDispatchResult DispatchCommandContext(mombotCommandContext dispatchContext)
+    {
         EnsureLocalSelfCommandAudible(dispatchContext);
         ApplyDispatchContextVars(dispatchContext);
         string canonical = dispatchContext.CommandName;
@@ -1357,6 +1366,45 @@ internal sealed class mombotService
         return false;
     }
 
+    internal (string Canonical, string Root, mombotResolvedModule Module)? ResolveAssistantScript(string command)
+    {
+        string canonical = NormalizeConfiguredCommandAlias(mombotCatalog.NormalizeCommandName(command));
+        string? root = GetAbsoluteScriptRoot();
+        if (string.IsNullOrEmpty(root) || ShouldHandleNatively(canonical) ||
+            !TryResolveCommandScriptReference(canonical, out var module) || module == null)
+            return null;
+        return (canonical, root, module);
+    }
+
+    internal mombotDispatchResult ExecuteApprovedAssistantScript(string command, string arguments, string expectedFile)
+    {
+        var parameters = GetWords(arguments);
+        if (parameters.Count > 8)
+            return new(false, mombotDispatchKind.Invalid, command, "Mombot accepts at most eight argument words.");
+
+        var context = NormalizeDispatchContext(command, parameters, selfCommand: true, route: "local",
+            userName: "self", trustedSelfCommand: false, typedParameterLine: arguments);
+        if (!string.Equals(context.CommandName, command, StringComparison.OrdinalIgnoreCase) ||
+            ShouldHandleNatively(context.CommandName) ||
+            !TryResolveCommandScriptReference(context.CommandName, out var module) || module?.FullPath != expectedFile)
+            return new(false, mombotDispatchKind.Invalid, command, "The command no longer resolves to the approved script.");
+
+        return ExecuteCommandContext(context);
+    }
+
+    internal IReadOnlyList<GameAgentScriptInfo> ReadAssistantCatalog()
+    {
+        string? root = GetAbsoluteScriptRoot();
+        if (root == null) return [];
+        var resolved = new Dictionary<string, GameAgentScriptInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in GameAgentWorkspace.DiscoverCommandNames(root))
+        {
+            if (ResolveAssistantScript(name) is { } script && !resolved.ContainsKey(script.Canonical))
+                resolved.Add(script.Canonical, GameAgentWorkspace.Describe(script.Root, script.Canonical, script.Module.FullPath));
+        }
+        return resolved.Values.ToArray();
+    }
+
     private static bool IsSafeCommandModuleName(string canonical)
     {
         if (string.IsNullOrWhiteSpace(canonical))
@@ -1582,13 +1630,14 @@ internal sealed class mombotService
 
     private string? GetAbsoluteScriptRoot()
     {
-        if (string.IsNullOrWhiteSpace(_config.ScriptRoot))
+        string? root = _config.ScriptRoot;
+        if (string.IsNullOrWhiteSpace(root))
             return null;
 
-        if (Path.IsPathRooted(_config.ScriptRoot))
-            return Path.GetFullPath(_config.ScriptRoot);
+        if (Path.IsPathRooted(root))
+            return Path.GetFullPath(root);
 
-        string normalized = _config.ScriptRoot
+        string normalized = root
             .Replace('\\', Path.DirectorySeparatorChar)
             .Replace('/', Path.DirectorySeparatorChar)
             .Trim()
@@ -1686,8 +1735,8 @@ internal sealed class mombotService
 
     private void ReloadCommandAliases()
     {
-        _commandAliases.Clear();
-        LoadCommandAliasesFromLines(BuildDefaultAliasConfigFileLines(), _commandAliases);
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        LoadCommandAliasesFromLines(BuildDefaultAliasConfigFileLines(), aliases);
 
         string? filePath = GetAliasConfigPath();
         if (!string.IsNullOrWhiteSpace(filePath) &&
@@ -1695,8 +1744,9 @@ internal sealed class mombotService
             loaded != null)
         {
             foreach ((string alias, string canonical) in loaded)
-                _commandAliases[alias] = canonical;
+                aliases[alias] = canonical;
         }
+        _commandAliases = aliases;
     }
 
     private static void LoadCommandAliasesFromLines(IEnumerable<string> lines, Dictionary<string, string> aliases)
@@ -1787,8 +1837,9 @@ internal sealed class mombotService
         if (string.IsNullOrWhiteSpace(normalized))
             return string.Empty;
 
+        var aliases = _commandAliases;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (_commandAliases.TryGetValue(normalized, out string? mapped) &&
+        while (aliases.TryGetValue(normalized, out string? mapped) &&
                !string.IsNullOrWhiteSpace(mapped) &&
                seen.Add(normalized))
         {
@@ -1819,18 +1870,14 @@ internal sealed class mombotService
 
     private string GetProgramDirectory()
     {
-        if (!string.IsNullOrWhiteSpace(_interpreter?.ProgramDir))
-            return _interpreter.ProgramDir;
-
-        return Directory.GetCurrentDirectory();
+        string? programDir = _interpreter?.ProgramDir;
+        return string.IsNullOrWhiteSpace(programDir) ? Directory.GetCurrentDirectory() : programDir;
     }
 
     private string GetScriptsDirectory()
     {
-        if (!string.IsNullOrWhiteSpace(_interpreter?.ScriptDirectory))
-            return Path.GetFullPath(_interpreter.ScriptDirectory);
-
-        return Path.GetFullPath(Path.Combine(GetProgramDirectory(), "scripts"));
+        string? scripts = _interpreter?.ScriptDirectory;
+        return Path.GetFullPath(string.IsNullOrWhiteSpace(scripts) ? Path.Combine(GetProgramDirectory(), "scripts") : scripts);
     }
 
     private bool IsModeScriptPath(string? fullPath)
@@ -1935,12 +1982,24 @@ internal sealed class mombotService
     {
         context = null;
 
+        // Only these line prefixes can match the parsers below. Ordinary game
+        // output does not need to load settings or rebuild command targets.
+        bool ownCommand = _config.AcceptSelfCommands && line.Length > 0 && line[0] == '\'';
+        bool subspaceCommand = _config.AcceptSubspaceCommands && line.Length > 1 &&
+                               char.ToUpperInvariant(line[0]) == 'R' && line[1] == ' ';
+        bool privateCommand = _config.AcceptPrivateCommands && line.Length > 1 &&
+                              char.ToUpperInvariant(line[0]) == 'P' && line[1] == ' ';
+        if (!ownCommand && !subspaceCommand && !privateCommand)
+            return false;
+
+        IReadOnlyList<string> targets = GetOwnCommandTargets(includeAll: true);
+
         // ObserveServerLine is only called after a CR-terminated server line.
         // Keep completed self-quote commands here; filtering partial composition
         // belongs in the line-framing layer, not by removing this command path.
-        if (_config.AcceptSelfCommands)
+        if (ownCommand)
         {
-            foreach (string targetName in GetOwnCommandTargets(includeAll: true))
+            foreach (string targetName in targets)
             {
                 if (TryParseOwnCommand(
                     line,
@@ -1956,18 +2015,18 @@ internal sealed class mombotService
             }
         }
 
-        if (_config.AcceptSubspaceCommands)
+        if (subspaceCommand)
         {
-            foreach (string targetName in GetOwnCommandTargets(includeAll: true))
+            foreach (string targetName in targets)
             {
                 if (TryParseRemoteCommand(line, 'R', targetName, "subspace", out context))
                     return true;
             }
         }
 
-        if (_config.AcceptPrivateCommands)
+        if (privateCommand)
         {
-            foreach (string targetName in GetOwnCommandTargets(includeAll: true))
+            foreach (string targetName in targets)
             {
                 if (TryParseRemoteCommand(line, 'P', targetName, "private", out context))
                     return true;
@@ -2018,7 +2077,12 @@ internal sealed class mombotService
 
     private IReadOnlyList<string> GetOwnCommandTargets(bool includeAll)
     {
-        mombotSettings settings = Settings;
+        string botName = GetSessionVar("$BOT~BOT_NAME", "mombot");
+        if (string.IsNullOrWhiteSpace(botName))
+            botName = "mombot";
+        string teamName = GetSessionVar("$BOT~BOT_TEAM_NAME", botName);
+        if (string.IsNullOrWhiteSpace(teamName))
+            teamName = botName;
         var targets = new List<string>();
 
         AddCommandTarget(targets, GetSessionVar("$SWITCHBOARD~BOT_NAME", string.Empty));
@@ -2027,13 +2091,13 @@ internal sealed class mombotService
         AddCommandTarget(targets, GetSessionVar("$bot~bot_name", string.Empty));
         AddCommandTarget(targets, GetSessionVar("$bot_name", string.Empty));
         AddCommandTarget(targets, GetSessionVar("$bot~name", string.Empty));
-        AddCommandTarget(targets, settings.BotName);
+        AddCommandTarget(targets, botName);
 
         AddCommandTarget(targets, GetSessionVar("$BOT~BOT_TEAM_NAME", string.Empty));
         AddCommandTarget(targets, GetSessionVar("$BOT~bot_team_name", string.Empty));
         AddCommandTarget(targets, GetSessionVar("$bot~bot_team_name", string.Empty));
         AddCommandTarget(targets, GetSessionVar("$bot_team_name", string.Empty));
-        AddCommandTarget(targets, settings.TeamName);
+        AddCommandTarget(targets, teamName);
 
         if (includeAll)
             AddCommandTarget(targets, "all");
@@ -2047,8 +2111,12 @@ internal sealed class mombotService
         if (target.Length == 0 || string.Equals(target, "0", StringComparison.OrdinalIgnoreCase))
             return;
 
-        if (!targets.Any(existing => string.Equals(existing, target, StringComparison.OrdinalIgnoreCase)))
-            targets.Add(target);
+        foreach (string existing in targets)
+        {
+            if (string.Equals(existing, target, StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+        targets.Add(target);
     }
 
     private static bool TryParseOwnCommand(string line, string targetName, out mombotCommandContext? context)
@@ -2124,7 +2192,8 @@ internal sealed class mombotService
         userName = string.Empty;
         payload = string.Empty;
 
-        if (string.IsNullOrWhiteSpace(line) || line.Length < 2 || char.ToUpperInvariant(line[0]) != routePrefix)
+        if (string.IsNullOrWhiteSpace(line) || line.Length < 2 ||
+            char.ToUpperInvariant(line[0]) != routePrefix || line[1] != ' ')
             return false;
 
         userName = line.Length > 2

@@ -326,6 +326,7 @@ namespace TWXD
 
                 var branchLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var whileLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var loopHeaderLabels = FindLoopHeaderLabels(segment);
                 var waitOnLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var tempVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 int indent = 0;
@@ -333,7 +334,6 @@ namespace TWXD
                 bool lineElse = false;
                 int pendingElseLine = -1;
                 bool whileLoop = false;
-                bool branchEnd = false;
                 bool waitOn = false;
                 int lastLine = -1;
 
@@ -363,7 +363,6 @@ namespace TWXD
 
                         if (!isNumericLabel)
                         {
-                            branchEnd = false;
                             if (lineElse)
                             {
                                 PadToLine(pendingElseLine);
@@ -383,7 +382,6 @@ namespace TWXD
                         else if (branchLabels.Contains(internalLabelKey!))
                         {
                             branchLabels.Remove(internalLabelKey!);
-                            branchEnd = true;
 
                             if (lineElse)
                             {
@@ -396,14 +394,9 @@ namespace TWXD
                             indent--;
                             WriteTrackedLine($"{Indent(indent)}end");
                         }
-                        else if (branchEnd)
-                        {
-                            branchEnd = false;
-                        }
-                        else
+                        else if (loopHeaderLabels.Contains(internalLabelKey!))
                         {
                             whileLabels.Add(internalLabelKey!);
-                            branchEnd = false;
                             whileLoop = true;
                         }
                     }
@@ -438,7 +431,6 @@ namespace TWXD
                         }
 
                         lineGoto = false;
-                        branchEnd = false;
                         waitOn = false;
                     }
 
@@ -769,6 +761,55 @@ namespace TWXD
                         WriteTrackedLine(includeLine);
                 }
             }
+        }
+
+        private HashSet<string> FindLoopHeaderLabels(ScriptSegment segment)
+        {
+            var labelLocations = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var label in _labelList)
+            {
+                if (!LabelBelongsToSegment(label.Name, segment.ScriptID) ||
+                    label.Location < segment.Start || label.Location >= segment.End)
+                    continue;
+
+                string? key = GetStoredInternalNumericLabelKey(label.Name, segment.ScriptID);
+                if (key != null)
+                    labelLocations.TryAdd(key, label.Location);
+            }
+
+            var headers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int pos = segment.Start;
+            while (pos + 5 <= segment.End)
+            {
+                int commandStart = pos;
+                byte scriptID = _code[pos++];
+                pos += 2;
+                ushort commandID = BitConverter.ToUInt16(_code, pos);
+                pos += 2;
+
+                // Unused numeric labels can survive pruning; only a backward GOTO proves a loop.
+                if (_scriptRef.GetCommandName(commandID) == "GOTO" &&
+                    pos + 5 <= segment.End && _code[pos] == ScriptConstants.PARAM_CONST)
+                {
+                    int paramIndex = BitConverter.ToInt32(_code, pos + 1);
+                    if (paramIndex >= 0 && paramIndex < _paramList.Count)
+                    {
+                        string target = NormalizeLabelReference(_paramList[paramIndex].Value, scriptID);
+                        if (labelLocations.TryGetValue(target, out int location) && location <= commandStart)
+                            headers.Add(target);
+                    }
+                }
+
+                while (pos < segment.End)
+                {
+                    byte paramType = _code[pos++];
+                    if (paramType == ScriptConstants.PARAM_CMD)
+                        break;
+                    SkipParameterPayload(paramType, ref pos);
+                }
+            }
+
+            return headers;
         }
 
         private List<ScriptSegment> GetScriptSegments()

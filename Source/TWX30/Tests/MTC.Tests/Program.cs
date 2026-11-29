@@ -10,8 +10,10 @@ var tests = new (string Name, Action Body)[]
 {
     ("Native MomBot rejects server menus and fragmented command prompts", MombotPromptClassifierTests.Run),
     ("Sector exploration summary uses visited sectors and resets cleanly", SectorExplorationSummaryTests.Run),
+    ("Game timezone accepts startup reports and refreshes from explicit clock replies", GameTimeZoneDetectorTests.Run),
     ("Split ANSI sequence keeps ESC introducer", SplitAnsiSequenceKeepsEscIntroducer),
     ("Standalone ESC echo drops only ESC", StandaloneEscEchoDropsOnlyEsc),
+    ("Terminal scrollback retains 200,000 lines", TerminalScrollbackRetainsTwoHundredThousandLines),
     ("Script callback echo cannot split server ANSI", () => ScriptEchoOrderingTests.Run("callback")),
     ("Timer echo cannot split server ANSI", () => ScriptEchoOrderingTests.Run("timer")),
     ("Literal echo cannot split server ANSI", () => ScriptEchoOrderingTests.Run("literal")),
@@ -22,6 +24,9 @@ var tests = new (string Name, Action Body)[]
     ("Native MomBot script booleans are numeric", NativeMombotScriptBooleansAreNumeric),
     ("Native MomBot startup waits for foreground scripts", NativeMombotStartupWaitsForForegroundScripts),
     ("Native MomBot startup retries a watch after relog stops", NativeMombotStartupWatchRetriesAfterRelogStops),
+    ("Native MomBot startup reads the connection prompt after relog halts", NativeMombotStartupReadsConnectionPromptAfterRelogHalts),
+    ("Native MomBot embedded startup wakes independently of tab focus", NativeMombotEmbeddedStartupWakesIndependentlyOfTabFocus),
+    ("Native MomBot fallback relog waits for connectivity owner", NativeMombotFallbackRelogWaitsForConnectivityOwner),
     ("Native MomBot queues user commands behind startup refresh", NativeMombotQueuesUserCommandsBehindStartupRefresh),
     ("Native MomBot disconnect aborts only an active startup refresh", NativeMombotDisconnectAbortsOnlyActiveStartupRefresh),
     ("Native MomBot dock move prefers StarDock over stale saved destination", NativeMombotDockMovePrefersStardock),
@@ -47,10 +52,14 @@ var tests = new (string Name, Action Body)[]
     ("MTC activation focus restore retries without stealing editor focus", MtcActivationFocusRestoreRetriesWithoutStealingEditorFocus),
     ("Macro settings window is modeless", MacroSettingsWindowIsModeless),
     ("Quick macro overlay keeps count editor usable", QuickMacroOverlayKeepsCountEditorUsable),
+    ("Quick macro playback sends the full count in bounded bursts", QuickMacroPlaybackSendsFullCountInBoundedBursts),
     ("Quick macro overlay edits macro text", QuickMacroOverlayEditsMacroText),
     ("Quick macro overlay supports edit shortcuts", QuickMacroOverlaySupportsEditShortcuts),
     ("Quick macro overlay play returns focus after send", QuickMacroOverlayPlayReturnsFocusAfterSend),
     ("Quick macro overlay is right aligned", QuickMacroOverlayIsRightAligned),
+    ("Command Deck tiles route quick macros and show both special sectors", CommandDeckTilesRouteMacrosAndShowSpecialSectors),
+    ("Command Deck comm panes stay with their game and logs are copyable", CommandDeckCommPanesStayWithTheirGameAndLogsAreCopyable),
+    ("JSON-RPC is controlled by each proxy without selecting a deck console", JsonRpcIsPerProxyWithoutDeckFocusChange),
     ("Dock Shopper ship dropdown sizes to ship list", DockShopperShipDropdownSizesToShipList),
     ("Map window defaults to modern on macOS and Linux", MapWindowDefaultsToModernOnMacOsAndLinux),
     ("Map window view selector avoids popup controls", MapWindowViewSelectorAvoidsPopupControls),
@@ -61,6 +70,7 @@ var tests = new (string Name, Action Body)[]
     ("Major Space Lanes toolbar reserves summary column", MajorSpaceLanesToolbarReservesSummaryColumn),
     ("MTC current sector highlights MSL sectors", MtcCurrentSectorHighlightsMslSectors),
     ("MTC preferences provide native MomBot defaults", MtcPreferencesProvideNativeMombotDefaults),
+    ("Python menu launch exposes per-game JSON-RPC settings", PythonMenuLaunchExposesPerGameJsonRpcSettings),
     ("Dead Ends view includes sortable Figged column", DeadEndsViewIncludesSortableFiggedColumn),
     ("Game size allows 1,000,000 sectors", GameSizeAllowsOneMillionSectors),
     ("Game size rejects values above 1,000,000 sectors", GameSizeRejectsValuesAboveOneMillionSectors),
@@ -84,6 +94,8 @@ var tests = new (string Name, Action Body)[]
     ("Remote proxy native MomBot persists local variables", RemoteProxyNativeMombotPersistsLocalVariables),
     ("Native MomBot compatibility snapshot includes relog aliases", NativeMombotCompatibilitySnapshotIncludesRelogAliases),
     ("Native MomBot suppresses echoed outbound self commands", NativeMombotSuppressesEchoedOutboundSelfCommands),
+    ("Native MomBot skips target lookup for ordinary server lines", NativeMombotSkipsCommandTargetsForOrdinaryLines),
+    ("Native MomBot requires a space after incoming communication prefixes", MombotCommunicationPrefixTests.Run),
     ("MTC removes the native MomBot outbound observer", MtcRemovesNativeMombotOutboundObserver),
     ("Native MomBot mode dispatch preserves child callers and replaces the full active chain", NativeMombotModeDispatchPreservesChildCallersAndReplacesActiveChain),
     ("Native MomBot relog sends configured name after loadvars", NativeMombotRelogSendsConfiguredNameAfterLoadvars),
@@ -114,6 +126,27 @@ foreach ((string name, Action body) in tests)
 }
 
 return failed == 0 ? 0 : 1;
+
+static void TerminalScrollbackRetainsTwoHundredThousandLines()
+{
+    var buffer = new TerminalBuffer(80, 24) { ScrollbackLines = 200_000 };
+    var parser = new AnsiParser(buffer);
+    for (int start = 0; start < 220_000; start += 1_000)
+    {
+        var text = new StringBuilder();
+        for (int line = start; line < start + 1_000; line++)
+            text.Append(line.ToString("D6")).Append("\r\n");
+        parser.Feed(text.ToString());
+    }
+
+    if (buffer.ScrollbackCount != 200_000)
+        throw new Exception($"Expected 200,000 retained lines, got {buffer.ScrollbackCount:N0}.");
+
+    string oldest = new string(buffer.GetScrollbackLine(0).Select(cell => cell.Char).ToArray()).TrimEnd();
+    string newest = new string(buffer.GetScrollbackLine(199_999).Select(cell => cell.Char).ToArray()).TrimEnd();
+    if (oldest != "019977" || newest != "219976")
+        throw new Exception($"Unexpected scrollback range: {oldest} through {newest}.");
+}
 
 static void SplitAnsiSequenceKeepsEscIntroducer()
 {
@@ -234,6 +267,92 @@ static void NativeMombotStartupWatchRetriesAfterRelogStops()
     if (!NativeMombotStartupBridge.RequestStartupWatch(ref state))
         throw new InvalidOperationException("The startup watch could not run after returning to idle.");
     NativeMombotStartupBridge.FinishStartupWatchPass(ref state);
+}
+
+static void NativeMombotStartupReadsConnectionPromptAfterRelogHalts()
+{
+    var context = new TWXProxy.Core.TwxRuntimeContext("native-startup-relog-handoff");
+    var otherContext = new TWXProxy.Core.TwxRuntimeContext("native-startup-other-tab");
+    var interpreter = new TWXProxy.Core.ModInterpreter { RuntimeContext = context };
+    using var script = new TWXProxy.Core.Script(interpreter);
+    MethodInfo setText = typeof(TWXProxy.Core.Script).GetMethod("SetCurrentTextContext", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    MethodInfo setScript = typeof(TWXProxy.Core.ScriptRef).GetMethod("SetExecutingScript", BindingFlags.NonPublic | BindingFlags.Static)!;
+    MethodInfo getScript = typeof(TWXProxy.Core.ScriptRef).GetMethod("GetExecutingScript", BindingFlags.NonPublic | BindingFlags.Static)!;
+    object? previousScript = getScript.Invoke(null, null);
+    const string relogLine = "Message sent on sub-space channel 9595.";
+    setText.Invoke(script, new object[] { relogLine, relogLine });
+    setScript.Invoke(null, new object?[] { script });
+    try
+    {
+        Task.Run(async () =>
+        {
+            await Task.Yield();
+            TWXProxy.Core.ScriptRef.SetCurrentLine(context, "Citadel command (?=help)");
+            if (TWXProxy.Core.ScriptRef.GetCurrentLine(context) != relogLine)
+                throw new InvalidOperationException("The relog trigger context did not survive the asynchronous handoff.");
+            if (!MombotPromptClassifier.CanStartStartup(NativeMombotStartupBridge.GetServerLine(context), loginScriptLoaded: false))
+                throw new InvalidOperationException("Native startup read the halted script's trigger instead of the server prompt.");
+            if (MombotPromptClassifier.CanStartStartup(NativeMombotStartupBridge.GetServerLine(context), loginScriptLoaded: true))
+                throw new InvalidOperationException("Startup took over while relog still owned the session.");
+            if (MombotPromptClassifier.IsStartupPrompt(NativeMombotStartupBridge.GetServerLine(otherContext)))
+                throw new InvalidOperationException("The prompt leaked into another game session.");
+            TWXProxy.Core.ScriptRef.SetCurrentLine(context, "Computer command [TL=00:00:00]:");
+            if (MombotPromptClassifier.IsStartupPrompt(NativeMombotStartupBridge.GetServerLine(context)))
+                throw new InvalidOperationException("A stale Citadel prompt allowed startup at the Computer prompt.");
+        }).GetAwaiter().GetResult();
+    }
+    finally
+    {
+        setScript.Invoke(null, new object?[] { previousScript });
+    }
+
+    string source = ReadRepoSource("Source", "MTC", "NativeMombotStartup.cs");
+    int start = source.IndexOf("private async Task TryRunNativeMombotInitialSettingsAsync()", StringComparison.Ordinal);
+    int end = source.IndexOf("private bool IsNativeMombotScriptLoaded(", start, StringComparison.Ordinal);
+    string startup = source[start..end];
+    if (startup.Contains("Core.ScriptRef.GetCurrentLine", StringComparison.Ordinal) ||
+        !startup.Contains("NativeMombotStartupBridge.GetServerLine(CurrentMombotRuntimeContext())", StringComparison.Ordinal))
+        throw new InvalidOperationException("Native startup must not read a script-scoped CURRENTLINE.");
+}
+
+static void NativeMombotEmbeddedStartupWakesIndependentlyOfTabFocus()
+{
+    string source = ReadRepoSource("Source", "MTC", "ConnectionLifecycle.cs");
+    int start = source.IndexOf("void ProcessEmbeddedServerData(", StringComparison.Ordinal);
+    int end = source.IndexOf("gi.ServerDataReceived +=", start, StringComparison.Ordinal);
+    string receive = source[start..end];
+    int wake = receive.IndexOf("PostToMtcTabSession(owningTab, () => ScheduleNativeMombotStartupWatch(owningTab));", StringComparison.Ordinal);
+    int uiObservers = receive.IndexOf("if (queuedUiObserverLines is { Count: > 0 }", StringComparison.Ordinal);
+    if (wake < 0 || wake >= uiObservers ||
+        !receive.Contains("owningTab.MombotStartupDataGatherPending || owningTab.MombotStartupPostInitPending", StringComparison.Ordinal) ||
+        !receive.Contains("NativeMombotStartupBridge.GetServerLine(runtimeContext)", StringComparison.Ordinal))
+        throw new InvalidOperationException("Embedded startup must wake for its own server prompt without waiting for active-tab UI observers.");
+}
+
+static void NativeMombotFallbackRelogWaitsForConnectivityOwner()
+{
+    string startupSource = ReadRepoSource("Source", "MTC", "NativeMombotStartup.cs");
+    string interactionSource = ReadRepoSource("Source", "MTC", "MombotInteraction.cs");
+    int ownerStart = startupSource.IndexOf("private bool IsNativeMombotStartupOwnerScriptLoaded()", StringComparison.Ordinal);
+    int relogStart = interactionSource.IndexOf("private async Task TriggerNativeMombotRelogAsync(", StringComparison.Ordinal);
+    if (ownerStart < 0 || relogStart < 0)
+        throw new InvalidOperationException("Native MomBot relog ownership methods were not found.");
+
+    int ownerEnd = startupSource.IndexOf("private bool IsNativeMombotStartupReadyAtCurrentPrompt()", ownerStart, StringComparison.Ordinal);
+    int relogEnd = interactionSource.IndexOf("private bool IsNativeMombotRelogScriptLoaded()", relogStart, StringComparison.Ordinal);
+    if (ownerEnd < 0 || relogEnd < 0)
+        throw new InvalidOperationException("Native MomBot relog ownership methods were not found.");
+
+    string ownerBody = startupSource[ownerStart..ownerEnd];
+    string relogBody = interactionSource[relogStart..relogEnd];
+    int guard = relogBody.IndexOf("if (IsNativeMombotStartupOwnerScriptLoaded())\n            return;", StringComparison.Ordinal);
+    int clearFlag = relogBody.IndexOf("clearing stale relogging flag", StringComparison.Ordinal);
+    if (!ownerBody.Contains("IsNativeMombotScriptLoaded(\"mombot.cts\")", StringComparison.Ordinal) ||
+        !ownerBody.Contains("IsNativeMombotRelogScriptLoaded()", StringComparison.Ordinal) ||
+        guard < 0 || clearFlag < guard)
+    {
+        throw new InvalidOperationException("Fallback relog must leave the new-game connectivity script in sole control of login and reconnect.");
+    }
 }
 
 static void NativeMombotQueuesUserCommandsBehindStartupRefresh()
@@ -877,6 +996,55 @@ static void MacroSettingsWindowIsModeless()
         throw new InvalidOperationException("Expected modeless macro settings cleanup on Closed.");
 }
 
+static void QuickMacroPlaybackSendsFullCountInBoundedBursts()
+{
+    byte[] macro = Encoding.ASCII.GetBytes("x*");
+    foreach (var (count, expectedSizes) in new[]
+             {
+                 (1, new[] { 1 }),
+                 (1000, new[] { 1000 }),
+                 (1001, new[] { 1000, 1 }),
+                 (2500, new[] { 1000, 1000, 500 }),
+             })
+    {
+        var bursts = new List<byte[]>();
+        string? error = MacroBurstSender.SendAsync(macro, count, burst => bursts.Add(burst.ToArray()), () => true)
+            .GetAwaiter().GetResult();
+        if (error != null || bursts.Count != expectedSizes.Length)
+            throw new InvalidOperationException($"Count {count}: expected {expectedSizes.Length} bursts, received {bursts.Count}: {error}");
+
+        for (int i = 0; i < bursts.Count; i++)
+        {
+            if (bursts[i].Length != expectedSizes[i] * macro.Length)
+                throw new InvalidOperationException($"Count {count}: burst {i} had the wrong size.");
+            for (int offset = 0; offset < bursts[i].Length; offset += macro.Length)
+                if (!bursts[i].AsSpan(offset, macro.Length).SequenceEqual(macro))
+                    throw new InvalidOperationException($"Count {count}: burst {i} changed the macro bytes.");
+        }
+    }
+
+    var largePayloadBursts = new List<int>();
+    string? largePayloadError = MacroBurstSender.SendAsync(new byte[2048], 1100,
+        burst => largePayloadBursts.Add(burst.Length), () => true).GetAwaiter().GetResult();
+    if (largePayloadError != null || largePayloadBursts.Sum() != 2048 * 1100 ||
+        largePayloadBursts.Any(size => size > 1024 * 1024))
+        throw new InvalidOperationException("Large macros must send the full count without allocating oversized bursts.");
+
+    int sentBeforeDisconnect = 0;
+    string? disconnectError = MacroBurstSender.SendAsync(macro, 2500,
+        _ => sentBeforeDisconnect++, () => sentBeforeDisconnect == 0).GetAwaiter().GetResult();
+    if (sentBeforeDisconnect != 1 || disconnectError == null)
+        throw new InvalidOperationException("Macro playback must stop when the connection closes between bursts.");
+
+    string overlay = ReadRepoSource("Source", "MTC", "QuickMacroPlayOverlay.cs");
+    string integration = ReadRepoSource("Source", "MTC", "QuickMacroOverlayIntegration.cs");
+    string dialog = ReadRepoSource("Source", "MTC", "MacroPlayDialog.cs");
+    if (overlay.Contains("Math.Clamp(count, 1, 1000)", StringComparison.Ordinal) ||
+        integration.Contains("Math.Clamp(count, 1, 1000)", StringComparison.Ordinal) ||
+        dialog.Contains("count > 1000", StringComparison.Ordinal))
+        throw new InvalidOperationException("A quick macro entry point still caps the requested play count at 1,000.");
+}
+
 static void QuickMacroOverlayKeepsCountEditorUsable()
 {
     string overlaySource = ReadRepoSource("Source", "MTC", "QuickMacroPlayOverlay.cs");
@@ -999,6 +1167,94 @@ static void QuickMacroOverlayIsRightAligned()
         !source.Contains("maxLeft - rightMargin", StringComparison.Ordinal))
     {
         throw new InvalidOperationException("Expected quick macro overlay to right-align near the MTC window edge.");
+    }
+}
+
+static void CommandDeckTilesRouteMacrosAndShowSpecialSectors()
+{
+    string consoleSource = ReadRepoSource("Source", "MTC", "CommandDeckConsole.cs");
+    string layoutSource = ReadRepoSource("Source", "MTC", "CommandDeckLayout.cs");
+    string overlaySource = ReadRepoSource("Source", "MTC", "QuickMacroOverlayIntegration.cs");
+
+    foreach (string expected in new[]
+             {
+                 "_rylos = Reminder(\"Rylos\"",
+                 "_alpha = Reminder(\"Alpha Centauri\"",
+                 "_rylos.Text = \"Rylos \" + rylos; _alpha.Text = \"Alpha \" + alpha;",
+                 "_record = ActionButton(",
+                 "_stop = ActionButton(",
+                 "_play = ActionButton(",
+                 "_play.IsEnabled = !recording;",
+             })
+    {
+        if (!consoleSource.Contains(expected, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Command Deck console is missing {expected}.");
+    }
+
+    foreach (string expected in new[]
+             {
+                 "RunCommandDeckMacroAction(tab.Id, StartTemporaryMacroRecording)",
+                 "RunCommandDeckMacroAction(tab.Id, StopTemporaryMacroRecording)",
+                 "RunCommandDeckMacroAction(tab.Id, () =>",
+                 "SelectCommandDeckGame(id);\n        ExecuteInActiveMtcTabSession(action);",
+                 "Sector(header?.Rylos,",
+                 "Sector(header?.AlphaCentauri,",
+                 "active ? _temporaryMacroRecording : tab.TemporaryMacroRecording",
+             })
+    {
+        if (!layoutSource.Contains(expected, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Command Deck layout is missing {expected}.");
+    }
+
+    if (!overlaySource.Contains("console.TranslatePoint(default, _quickMacroOverlayLayer)", StringComparison.Ordinal) ||
+        !overlaySource.Contains("Canvas.SetTop(overlay, anchor.Y + UiSize(4));", StringComparison.Ordinal))
+    {
+        throw new InvalidOperationException("Quick Macro overlay must be anchored over its Command Deck game header.");
+    }
+}
+
+static void CommandDeckCommPanesStayWithTheirGameAndLogsAreCopyable()
+{
+    string console = ReadRepoSource("Source", "MTC", "CommandDeckConsole.cs");
+    string layout = ReadRepoSource("Source", "MTC", "CommandDeckLayout.cs");
+    string dashboard = ReadRepoSource("Source", "MTC", "DashboardUi.cs");
+    string panel = ReadRepoSource("Source", "MTC", "CommandDeckCommPanel.cs");
+
+    foreach (string expected in new[] { "Content = \"COMMS\"", "Grid.SetRow(commPanel, 3)",
+                 "SetCommVisible(bool visible)", "_commPanelRow.Height", "RefreshComm(CommMessageChannel? channel" })
+        if (!console.Contains(expected, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Command Deck console is missing {expected}.");
+
+    foreach (string expected in new[] { "() => tab.CommSelectedChannel", "() => tab.CommPrivateTarget",
+                 "tab.CommEntries", "ToggleCommandDeckComms(tab.Id)", "ExecuteInMtcTabSession(tab, ToggleCommWindow)" })
+        if (!layout.Contains(expected, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Command Deck comm pane is not scoped to its game: {expected}.");
+
+    if (!dashboard.Contains("var textBlock = new SelectableTextBlock", StringComparison.Ordinal) ||
+        !dashboard.Contains("console.SetCommVisible(_commWindowVisible)", StringComparison.Ordinal) ||
+        !dashboard.Contains("ExecuteInOptionalMtcTabSessionAsync(tab, async () =>", StringComparison.Ordinal) ||
+        !panel.Contains("CommLogClipboard.Attach(_log)", StringComparison.Ordinal))
+        throw new InvalidOperationException("Comm log selection or per-game send routing is missing.");
+}
+
+static void JsonRpcIsPerProxyWithoutDeckFocusChange()
+{
+    string console = ReadRepoSource("Source", "MTC", "CommandDeckConsole.cs");
+    string deck = ReadRepoSource("Source", "MTC", "CommandDeckLayout.cs");
+    string menu = ReadRepoSource("Source", "MTC", "BotMenus.cs");
+    string rpc = ReadRepoSource("Source", "MTC", "Rpc", "MtcJsonRpcIntegration.cs");
+    string proxyMenu = ReadRepoSource("Source", "MTC", "Rpc", "MtcRpcProxyMenu.cs");
+    string prefs = ReadRepoSource("Source", "MTC", "PreferencesDialog.cs");
+
+    if (!console.Contains("proxyButton.Focusable = false;", StringComparison.Ordinal) ||
+        !deck.Contains("anchor => ShowCommandDeckProxyMenu(tab, anchor)", StringComparison.Ordinal) ||
+        !menu.Contains("BuildProxyJsonRpcMenuItems(rpcTab)", StringComparison.Ordinal) ||
+        !proxyMenu.Contains("tab.JsonRpcEnabled = tab.JsonRpcServer?.IsRunning != true;", StringComparison.Ordinal) ||
+        !rpc.Contains("tab.JsonRpcServer ??= new MtcJsonRpcServer(BuildMtcRpcBridge(tab));", StringComparison.Ordinal) ||
+        !rpc.Contains("ExecuteInOptionalMtcTabSessionAsync(owner, () =>", StringComparison.Ordinal) ||
+        prefs.Contains("BuildTabItem(\"RPC\"", StringComparison.Ordinal))
+    {
+        throw new InvalidOperationException("RPC must be controlled by the targeted proxy without global toolbar focus changes.");
     }
 }
 
@@ -1707,6 +1963,31 @@ static void NativeMombotSuppressesEchoedOutboundSelfCommands()
     service.ObserveOutboundText(duplicateObserverCommand, dispatchIdentity);
     if (output.Count != beforeDuplicateObserver + 1)
         throw new InvalidOperationException("A repeated outbound event identity was dispatched more than once.");
+}
+
+static void NativeMombotSkipsCommandTargetsForOrdinaryLines()
+{
+    var context = new TWXProxy.Core.TwxRuntimeContext("mombot-ordinary-line-allocation-test");
+    var service = new MTC.mombot.mombotService(context);
+    var config = new MTC.mombot.mombotConfig
+    {
+        Configured = true,
+        Enabled = true,
+        AcceptSelfCommands = true,
+        AcceptSubspaceCommands = true,
+        AcceptPrivateCommands = true,
+    };
+    service.AttachSession(null, null, null, config, _ => Task.CompletedTask, _ => { });
+    service.ApplyConfig(config);
+
+    const string line = "Sector  : 1234 in uncharted space.";
+    service.ObserveServerLine(line, observeWatcher: false);
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 10_000; i++)
+        service.ObserveServerLine(line, observeWatcher: false);
+    long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    if (allocated > 100_000)
+        throw new InvalidOperationException($"Ordinary server lines allocated {allocated:N0} bytes in command parsing.");
 }
 
 static void MtcRemovesNativeMombotOutboundObserver()
@@ -2729,7 +3010,7 @@ static void NativeMombotHelpDoesNotRestoreCachedGamePrompt()
         throw new InvalidOperationException("Help must not schedule a synthetic cached game prompt after script completion.");
     }
 
-    if (!interactionSource.Contains("RecordMombotInteractiveCommandInGameLog(command);\n        ExecuteMombotLocalInput(command);", StringComparison.Ordinal))
+    if (!interactionSource.Contains("RecordMombotInteractiveCommandInGameLog(command);\n        _ = ExecuteMombotLocalInputAsync(command);", StringComparison.Ordinal))
         throw new InvalidOperationException("Interactive commands must use normal dispatch without a help-specific completion handler.");
 }
 
@@ -2791,6 +3072,29 @@ static void AssertLine(TerminalBuffer buffer, int row, string expected)
     string actual = buffer.GetLineText(row);
     if (!string.Equals(actual, expected, StringComparison.Ordinal))
         throw new InvalidOperationException($"Expected line {row} to be '{expected}', got '{actual}'.");
+}
+
+static void PythonMenuLaunchExposesPerGameJsonRpcSettings()
+{
+    string source = ReadRepoSource("Source", "MTC", "PythonScriptIntegration.cs");
+    foreach (string expected in new[]
+    {
+        "EmbeddedMtcJsonRpcConfig jsonRpcPrefs = GetCurrentJsonRpcConfig();",
+        "ResolveCurrentMtcTabContext()?.JsonRpcServer is { IsRunning: true } rpcServer",
+        "rpcUrl = rpcServer.Endpoint;",
+        "if (_appPrefs.PythonExposeJsonRpcToken)",
+        "NormalizeJsonRpcAuthToken(jsonRpcPrefs.AuthToken)",
+    })
+    {
+        if (!source.Contains(expected, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Python launch must use current-game RPC settings and preserve token exposure consent: {expected}");
+    }
+
+    foreach (string legacySetting in new[] { "Enabled", "BindAddress", "Port", "AuthToken" })
+    {
+        if (source.Contains("_appPrefs.JsonRpc" + legacySetting, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Python launch must not use legacy global RPC setting {legacySetting}.");
+    }
 }
 
 static string ReadMombotSource(params string[] relativePathParts)

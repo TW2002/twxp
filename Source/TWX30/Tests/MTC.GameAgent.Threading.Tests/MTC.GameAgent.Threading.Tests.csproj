@@ -8,7 +8,7 @@
     <SelfContained>true</SelfContained>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Avalonia.Headless" Version="11.3.21" />
+    <PackageReference Include="Avalonia.Headless" Version="11.3.23" />
     <ProjectReference Include="../../Source/MTC/MTC.csproj" />
   </ItemGroup>
 </Project>

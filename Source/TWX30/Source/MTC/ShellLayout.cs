@@ -32,6 +32,7 @@ public partial class MainWindow
     {
         var control = new TerminalControl(_buffer);
         control.Diagnostics = name => RecordMtcPerf(ResolveMtcTabForTerminalBuffer(control.Buffer), name);
+        control.InteractiveInput = () => RecordSchedulerGameInput(ResolveMtcTabForTerminalBuffer(control.Buffer));
         if (_terminalInputHandler != null)
             control.SendInput = _terminalInputHandler;
         control.IsConnected = _state.Connected;
@@ -46,6 +47,7 @@ public partial class MainWindow
         var control = new TerminalControl(tab.Buffer)
         {
             Diagnostics = name => RecordMtcPerf(tab, name),
+            InteractiveInput = () => RecordSchedulerGameInput(tab),
             IsConnected = tab.State.Connected || tab.Telnet.IsConnected || tab.GameInstance?.IsRunning == true,
         };
         control.SendInput = bytes =>
@@ -194,6 +196,7 @@ public partial class MainWindow
         _deckValName = new();
         _deckValSector = new();
         _deckValSectorHighlight = BuildSectorHighlightHost(_deckValSector, new Thickness(4, 0));
+        _deckSectorBustIndicator = BuildSectorBustIndicator();
         _deckValTurns = new();
         _deckValExper = new();
         _deckValAlignm = new();
@@ -308,7 +311,7 @@ public partial class MainWindow
 
         _shellHost.Background = Brushes.Transparent;
         _shellHost.Padding = UiThickness(6, 4, 6, 4);
-        dock.Children.Add(_shellHost);
+        dock.Children.Add(BuildAssistantWorkspace());
 
         ApplySelectedSkinSafe();
         ApplyUiScaleToMainWindow();
@@ -377,7 +380,6 @@ public partial class MainWindow
 
     private void CreateDeckConsolePanel(MtcTabPrototype tab)
     {
-        RenderPendingDisplaySnapshotOnActivation(tab);
         TerminalControl terminal = tab.Id == _activeMtcTabId
             ? _deckTermCtrl
             : CreateTerminalControl(tab);
@@ -391,7 +393,7 @@ public partial class MainWindow
         };
         terminal.IsConnected = tab.State.Connected || tab.Telnet.IsConnected || tab.GameInstance?.IsRunning == true;
         _deckTerminalControls[tab.Id] = terminal;
-        Interlocked.Exchange(ref tab.DeckConsoleVisible, 1);
+        SetDeckConsoleVisibility(tab, true);
         if (tab.Id == _activeMtcTabId)
             _deckTermCtrl = terminal;
 
@@ -478,10 +480,6 @@ public partial class MainWindow
     }
 
     private static string GetDeckConsolePanelId(MtcTabPrototype tab) => $"console:{tab.Id}";
-
-    private bool IsMtcTabDeckConsoleVisible(MtcTabPrototype tab)
-        => _useCommandDeckSkin &&
-           _commandDeckConsoles.TryGetValue(tab.Id, out var console) && console.IsVisible;
 
     private bool ShouldRenderMtcTabTerminal(MtcTabPrototype tab)
         => tab.Id == Volatile.Read(ref _activeMtcTabId) ||
@@ -1143,13 +1141,19 @@ public partial class MainWindow
 
     private Control BuildDeckTraderPanel()
     {
+        var sectorValue = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _deckSectorBustIndicator, _deckValSectorHighlight },
+        };
         return new StackPanel
         {
             Spacing = 7,
             Children =
             {
                 BuildDeckMetricStretchRow("Trader", _deckValName),
-                BuildDeckMetricRow("Sector", _deckValSectorHighlight, _deckValSector),
+                BuildDeckMetricRow("Sector", sectorValue, _deckValSector),
                 BuildDeckMetricRow("Turns", _deckValTurns),
                 BuildDeckMetricRow("Experience", _deckValExper),
                 BuildDeckMetricRow("Alignment", _deckValAlignm),
@@ -2116,6 +2120,7 @@ public partial class MainWindow
         if (!PrepareMtcTabVisualRefresh())
             return;
 
+        ApplyRedAlertPalette(IsLiveMtcTabActive() && _redAlertEnabled && !_useCommandDeckSkin);
         Background = HudWindow;
         if (_rootDock != null)
             _rootDock.Background = HudWindow;
@@ -2128,6 +2133,8 @@ public partial class MainWindow
         _statusTerminalSizeText.Foreground = HudMuted;
         UpdateTerminalLiveSelector();
         _shellHost.Padding = new Thickness(10, 8, 10, 10);
+        if (_deckAssistantHost != null) _deckAssistantHost.Content = null;
+        _deckAssistantHost = null;
         _shellHost.Child = null;
         _commandDeckRoot = null;
         _commandDeckReports = null;
@@ -2148,6 +2155,7 @@ public partial class MainWindow
         _liveTabShell = _shellHost.Child;
         if (!IsLiveMtcTabActive() && ActiveMtcTab is { } activeTab)
             _shellHost.Child = BuildStagedMtcTabContent(activeTab);
+        RefreshGameAgentSurface();
 
         UpdateClassicTerminalSizeStatus();
 
@@ -2205,6 +2213,12 @@ public partial class MainWindow
         _appPrefs.CommandDeckSkinEnabled = false;
         _appPrefs.Save();
         ApplySelectedSkinSafe();
+        if (ActiveMtcTab?.QuickMacroPlayOverlay is { IsVisible: true } overlay)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (ReferenceEquals(ActiveMtcTab?.QuickMacroPlayOverlay, overlay))
+                    PositionQuickMacroOverlay(overlay);
+            }, DispatcherPriority.Loaded);
         if (_useCommandDeckSkin)
             Dispatcher.UIThread.Post(SizeWindowForCommandDeck, DispatcherPriority.Loaded);
         else
@@ -2827,13 +2841,16 @@ public partial class MainWindow
         var helpUpdates = new MenuItem { Header = "_Update MTC..." };
         helpUpdates.Click += (_, _) => _ = OnCheckForMtcUpdatesAsync(force: true);
 
+        var helpReleaseNotes = new MenuItem { Header = "_Release Notes" };
+        helpReleaseNotes.Click += (_, _) => ShowReleaseNotes();
+
         var helpAbout    = new MenuItem { Header = "_About MTC" };
         helpAbout.Click += (_, _) => _ = ShowAboutAsync();
 
         var helpMenu = new MenuItem
         {
             Header = "_About",
-            Items  = { helpUpdates, new Separator(), helpAbout },
+            Items  = { helpUpdates, helpReleaseNotes, new Separator(), helpAbout },
         };
 
         var mapViewItem = new MenuItem { Header = "_View Map" };
@@ -2890,6 +2907,8 @@ public partial class MainWindow
 
         var toolsQuickMacroItem = new MenuItem { Header = "_Quick Macro..." };
         toolsQuickMacroItem.Click += (_, _) => _ = ExecuteInActiveMtcTabSessionAsync(OpenQuickMacroWindowAsync);
+        var toolsSchedulerItem = new MenuItem { Header = "Scheduler..." };
+        toolsSchedulerItem.Click += (_, _) => OpenMtcScheduler();
         var toolsDockShopperItem = new MenuItem { Header = "_Dock Shopper..." };
         toolsDockShopperItem.Click += (_, _) => _ = ExecuteInActiveMtcTabSessionAsync(ShowDockShopperAsync);
         var toolsClearBustsItem = new MenuItem { Header = "_Clear Busts" };
@@ -2907,7 +2926,7 @@ public partial class MainWindow
         var toolsScriptDebuggerItem = new MenuItem { Header = "_Script Debugger" };
         toolsScriptDebuggerItem.Click += (_, _) => ExecuteInActiveMtcTabSession(OnViewScriptDebugger);
         _openTwMapRefreshMenuItem.Click += (_, _) => ExecuteInActiveMtcTabSession(RequestOpenTwMapRefresh);
-        _toolsMenu.ItemsSource = new object[] { toolsQuickMacroItem, toolsDockShopperItem, toolsClearBustsItem, toolsManageProxyServerItem, toolsStartTwxdbAssistantItem, toolsQCannonCalculatorItem, new Separator(), _openTwMapRefreshMenuItem, _openTwMapStatusMenuItem, new Separator(), toolsConfigureStatusPanelItem, toolsConfigureStatusBarItem, toolsScriptDebuggerItem };
+        _toolsMenu.ItemsSource = new object[] { toolsQuickMacroItem, toolsSchedulerItem, toolsDockShopperItem, toolsClearBustsItem, toolsManageProxyServerItem, toolsStartTwxdbAssistantItem, toolsQCannonCalculatorItem, new Separator(), _openTwMapRefreshMenuItem, _openTwMapStatusMenuItem, new Separator(), toolsConfigureStatusPanelItem, toolsConfigureStatusBarItem, toolsScriptDebuggerItem };
         RebuildAiMenu();
 
         TrackSharedMenuOpenState(fileMenu);
@@ -2984,6 +3003,8 @@ public partial class MainWindow
         _statusRedAlertFrame.VerticalAlignment = VerticalAlignment.Center;
 
         Control recordButton = BuildTerminalRecordButton();
+        _classicAssistantButton = CommandDeckConsole.AssistantButton(OpenGameAgentWindow, DeckPalette);
+        _classicAssistantButton.IsVisible = !_useCommandDeckSkin;
         var rightTools = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -3003,9 +3024,12 @@ public partial class MainWindow
                 _statusMacroHost,
                 _statusLivePausedFrame,
                 _statusRedAlertFrame,
+                _classicAssistantButton,
             },
         };
         _menuInlineTools = rightTools;
+        _menuDeckTools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         _menuToolsFlyout = new Flyout();
         _menuToolsOverflow = CommandDeckConsole.ActionButton("\u22ef", "More tools", () =>
             FlyoutBase.ShowAttachedFlyout(_menuToolsOverflow!), DeckPalette);
@@ -3182,7 +3206,9 @@ public partial class MainWindow
                     _embeddedGameConfig.TunnelMaxSize = Math.Max(1, maxSize);
                     _ = SaveCurrentGameConfigAsync();
                 });
-            });
+            },
+            getGameDirectory: () => ExecuteInOptionalMtcTabSession(owner,
+                () => AppPaths.GameDataDirForGame(NormalizeGameName(_embeddedGameName ?? _embeddedGameConfig?.Name ?? DeriveGameName()))));
         win.Closed += (_, _) =>
         {
             if (owner != null && ReferenceEquals(owner.BubblesWindow, win))

@@ -11,7 +11,7 @@ namespace MTC;
 
 /// <summary>
 /// Application-wide preferences dialog.
-/// Usage: <c>var saved = await new PreferencesDialog(prefs, debugPrefs, jsonRpcPrefs, gameConfig, gameName).ShowDialog&lt;bool&gt;(owner);</c>
+/// Usage: <c>var saved = await new PreferencesDialog(prefs, debugPrefs, gameConfig, gameName).ShowDialog&lt;bool&gt;(owner);</c>
 /// The caller's app preferences, per-game debug preferences, per-game RPC preferences, and per-game log preferences
 /// are updated in-place when the user clicks Save, and the dialog returns <c>true</c>.
 /// </summary>
@@ -40,13 +40,6 @@ internal class PreferencesDialog : Window
         new("1 MB", 1024),
     };
 
-    private static readonly RpcApprovalOption[] RpcApprovalOptions =
-    {
-        new("Approve actions", MtcRpcApprovalLevels.ApproveActions),
-        new("Read-only", MtcRpcApprovalLevels.ReadOnly),
-        new("Full automation", MtcRpcApprovalLevels.FullAutomation),
-    };
-
     private static readonly UpdateOption[] UpdateLaneOptions =
     {
         new("Beta", AppPreferences.UpdateLaneBeta),
@@ -65,7 +58,6 @@ internal class PreferencesDialog : Window
     public PreferencesDialog(
         AppPreferences prefs,
         EmbeddedMtcDebugConfig debugPrefs,
-        EmbeddedMtcJsonRpcConfig jsonRpcPrefs,
         EmbeddedGameConfig? gameConfig,
         string? gameName,
         bool viewPreferences = false)
@@ -163,6 +155,8 @@ internal class PreferencesDialog : Window
         var chkCreateAnsiGameLogs = BuildCheckBox("Create ANSI game logs", logPrefs.LogAnsiCompanion);
         var chkEnableRedAlertMode = BuildCheckBox("Enable Red Alert Mode", prefs.EnableRedAlertMode);
         var chkPreparedVm = BuildCheckBox("Use prepared VM", prefs.PreparedVmEnabled);
+        var chkConserveMemory = BuildCheckBox("Conserve memory (512 KB inactive buffer)", prefs.ConserveMemory);
+        ToolTip.SetTip(chkConserveMemory, "Limits hidden game output to the latest 512 KB. Older output is discarded and resumed display may be incomplete.");
         var chkStaleConnectionProbe = BuildCheckBox("Stale connection probe", prefs.StaleConnectionProbeEnabled);
         var txtStaleConnectionProbeTimeout = BuildPathTextBox(
             AppPreferences.NormalizeNetworkWatchdogSeconds(
@@ -218,47 +212,6 @@ internal class PreferencesDialog : Window
             AppPreferences.DefaultScrollbackLines.ToString(CultureInfo.InvariantCulture));
         txtScrollbackLines.Width = 120;
         txtScrollbackLines.HorizontalAlignment = HorizontalAlignment.Left;
-        bool hasGame = gameConfig != null && !string.IsNullOrWhiteSpace(gameName);
-        string initialJsonRpcToken = AppPreferences.NormalizeJsonRpcAuthToken(jsonRpcPrefs.AuthToken);
-        var chkJsonRpc = BuildCheckBox("Enable JSON-RPC 2.0 server for this game", hasGame && jsonRpcPrefs.Enabled);
-        var txtJsonRpcBind = BuildPathTextBox(
-            AppPreferences.NormalizeJsonRpcBindAddress(jsonRpcPrefs.BindAddress),
-            "127.0.0.1");
-        var txtJsonRpcPort = BuildPathTextBox(
-            AppPreferences.NormalizeJsonRpcPort(jsonRpcPrefs.Port).ToString(),
-            "7623");
-        txtJsonRpcPort.Width = 110;
-        txtJsonRpcPort.HorizontalAlignment = HorizontalAlignment.Left;
-        var txtJsonRpcToken = BuildPathTextBox(
-            initialJsonRpcToken,
-            "bearer token");
-        var btnRegenerateRpcToken = new Button
-        {
-            Content = "Regenerate",
-            Background = BgButton,
-            Foreground = FgNormal,
-            Margin = new Thickness(8, 0, 0, 0),
-        };
-        btnRegenerateRpcToken.Click += (_, _) => txtJsonRpcToken.Text = AppPreferences.GenerateJsonRpcAuthToken();
-        var cboJsonRpcApproval = BuildRpcApprovalComboBox(jsonRpcPrefs.ApprovalLevel);
-        Control[] jsonRpcControls =
-        {
-            txtJsonRpcBind,
-            txtJsonRpcPort,
-            txtJsonRpcToken,
-            btnRegenerateRpcToken,
-            cboJsonRpcApproval,
-        };
-        void UpdateJsonRpcControlState()
-        {
-            chkJsonRpc.IsEnabled = hasGame;
-            bool enabled = hasGame && chkJsonRpc.IsChecked == true;
-            foreach (Control control in jsonRpcControls)
-                control.IsEnabled = enabled;
-        }
-        chkJsonRpc.IsCheckedChanged += (_, _) => UpdateJsonRpcControlState();
-        UpdateJsonRpcControlState();
-
         chkDebug.IsCheckedChanged += (_, _) =>
         {
             bool debugEnabled = chkDebug.IsChecked == true;
@@ -356,6 +309,7 @@ internal class PreferencesDialog : Window
                 "Scrollback lines",
                 txtScrollbackLines,
                 $"Global terminal scrollback retained for every game. Use 0 to disable; max {TerminalBuffer.MaximumScrollbackLines.ToString("N0", CultureInfo.InvariantCulture)}."),
+            BuildCheckGroup(chkConserveMemory),
             BuildMemoryLimitRow("Prepared cache retention", cboPreparedCacheLimit),
             BuildMemoryLimitRow("Mombot hotkey prewarm cap", cboHotkeyPrewarmLimit));
 
@@ -376,18 +330,6 @@ internal class PreferencesDialog : Window
         var viewSection = BuildSection("Script Windows", string.Empty,
             BuildField("Open windows", scriptWindowPlacement, string.Empty),
             BuildField("Window layout", scriptWindowLayout, string.Empty));
-
-        var integrationsSection = BuildSection(
-            "Integrations",
-            hasGame
-                ? $"Local JSON-RPC 2.0 access for game '{gameName}'."
-                : "Open or create a game before enabling JSON-RPC access.",
-            BuildCheckGroup(chkJsonRpc),
-            BuildTwoColumnRow(
-                BuildField("Bind address", txtJsonRpcBind, "Use 127.0.0.1 unless remote access is intentional."),
-                BuildField("Port", txtJsonRpcPort, "HTTP POST and WebSocket JSON-RPC port.")),
-            BuildField("Approval level", cboJsonRpcApproval, "Controls whether RPC actions are blocked, approved locally, or automated."),
-            BuildField("Bearer token", BuildTokenRow(txtJsonRpcToken, btnRegenerateRpcToken), "Use Authorization: Bearer <token>, or ?token=<token> for WebSocket clients."));
 
         var btnSave = new Button
         {
@@ -467,17 +409,7 @@ internal class PreferencesDialog : Window
                 int.TryParse(txtScrollbackLines.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int scrollbackLines)
                     ? scrollbackLines
                     : AppPreferences.DefaultScrollbackLines);
-            if (hasGame)
-            {
-                jsonRpcPrefs.Enabled = chkJsonRpc.IsChecked == true;
-                jsonRpcPrefs.BindAddress = AppPreferences.NormalizeJsonRpcBindAddress(txtJsonRpcBind.Text);
-                jsonRpcPrefs.Port = AppPreferences.NormalizeJsonRpcPort(
-                    int.TryParse(txtJsonRpcPort.Text, out int jsonRpcPort) ? jsonRpcPort : 7623);
-                jsonRpcPrefs.AuthToken = AppPreferences.NormalizeJsonRpcAuthToken(txtJsonRpcToken.Text);
-                jsonRpcPrefs.ApprovalLevel = cboJsonRpcApproval.SelectedItem is RpcApprovalOption rpcApproval
-                    ? MtcRpcApprovalLevels.Normalize(rpcApproval.Value)
-                    : MtcRpcApprovalLevels.ApproveActions;
-            }
+            prefs.ConserveMemory = chkConserveMemory.IsChecked == true;
             prefs.Save();
             Close(true);
         };
@@ -503,7 +435,6 @@ internal class PreferencesDialog : Window
                 BuildTabItem("View", viewSection),
                 BuildTabItem("Diagnostics", appDiagnosticsSection, diagnosticsSection),
                 BuildTabItem("Updates", updatesSection),
-                BuildTabItem("RPC", integrationsSection),
             },
         };
 
@@ -787,36 +718,6 @@ internal class PreferencesDialog : Window
         return row;
     }
 
-    private static Grid BuildTokenRow(TextBox tokenBox, Button regenerateButton)
-    {
-        var row = new Grid();
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(tokenBox, 0);
-        Grid.SetColumn(regenerateButton, 1);
-        row.Children.Add(tokenBox);
-        row.Children.Add(regenerateButton);
-        return row;
-    }
-
-    private static ComboBox BuildRpcApprovalComboBox(string selectedValue)
-    {
-        var combo = new ComboBox
-        {
-            ItemsSource = RpcApprovalOptions,
-            Background = BgInput,
-            Foreground = FgNormal,
-            BorderBrush = BdInput,
-            Width = 220,
-            HorizontalAlignment = HorizontalAlignment.Left,
-        };
-
-        string normalized = MtcRpcApprovalLevels.Normalize(selectedValue);
-        combo.SelectedItem = RpcApprovalOptions.FirstOrDefault(option =>
-            string.Equals(option.Value, normalized, StringComparison.OrdinalIgnoreCase)) ?? RpcApprovalOptions[0];
-        return combo;
-    }
-
     private static ComboBox BuildUpdateOptionComboBox(UpdateOption[] options, string selectedValue)
     {
         var combo = new ComboBox
@@ -869,20 +770,6 @@ internal class PreferencesDialog : Window
 
         public string Label { get; }
         public int Kilobytes { get; }
-
-        public override string ToString() => Label;
-    }
-
-    private sealed class RpcApprovalOption
-    {
-        public RpcApprovalOption(string label, string value)
-        {
-            Label = label;
-            Value = value;
-        }
-
-        public string Label { get; }
-        public string Value { get; }
 
         public override string ToString() => Label;
     }

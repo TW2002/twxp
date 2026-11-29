@@ -23,6 +23,7 @@ received this source in.
 */
 
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
@@ -54,11 +55,12 @@ namespace TWXProxy.Core
 
     public static class DatabaseConstants
     {
-        public const int DatabaseVersion = 19;
+        public const int DatabaseVersion = 20;
         public static readonly string[] DayNames = { "Sun", "Mon", "Tues", "Wed", "Thurs", "Fri", "Sat" };
         public const string BustParameterName = "BUSTED";
         public const string FakeBustParameterName = "FAKEBUST";
         public const string BustDateParameterName = "BUSTDATE";
+        public const string BustTimeParameterName = "BUSTTIME";
     }
 
     #endregion
@@ -150,6 +152,8 @@ namespace TWXProxy.Core
         public int FuelColonists { get; set; } = -1;
         public int OrganicsColonists { get; set; } = -1;
         public int EquipmentColonists { get; set; } = -1;
+        /// <summary>Last observed citadel credits; -1 means unknown, not an empty treasury.</summary>
+        public long Treasury { get; set; } = -1;
         public bool ConstructionStatusKnown { get; set; }
         public string ConstructionType { get; set; } = string.Empty;
         public int ConstructionDaysRemaining { get; set; } = -1;
@@ -576,6 +580,7 @@ namespace TWXProxy.Core
                             writer.Write(planet.FuelColonists);
                             writer.Write(planet.OrganicsColonists);
                             writer.Write(planet.EquipmentColonists);
+                            writer.Write(planet.Treasury);
                         }
                     }
 
@@ -694,6 +699,8 @@ namespace TWXProxy.Core
                                     planet.OrganicsColonists = reader.ReadInt32();
                                     planet.EquipmentColonists = reader.ReadInt32();
                                 }
+                                if (_header.Version >= 20)
+                                    planet.Treasury = reader.ReadInt64();
                             }
 
                             _planets[id] = planet;
@@ -927,6 +934,20 @@ namespace TWXProxy.Core
             {
                 if (sector.PlanetNames.Count == 0)
                     continue;
+
+                for (int i = 0; i < sector.PlanetNames.Count; i++)
+                {
+                    string display = sector.PlanetNames[i];
+                    if (!display.EndsWith("(Shielded)", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string repaired = BuildPlanetSectorDisplayName(new Planet { Name = display, Shielded = true });
+                    if (!string.Equals(display, repaired, StringComparison.Ordinal))
+                    {
+                        sector.PlanetNames[i] = repaired;
+                        changed = true;
+                    }
+                }
 
                 int removed = sector.PlanetNames.RemoveAll(IsAnonymousPlanetSightingName);
                 if (removed > 0)
@@ -1456,7 +1477,12 @@ namespace TWXProxy.Core
                     group => group
                         .OrderBy(planet => planet.ObservedOrder > 0 ? planet.ObservedOrder : int.MaxValue)
                         .ThenBy(planet => planet.Id)
-                        .Select(BuildPlanetSectorDisplayName)
+                        .Select(planet =>
+                        {
+                            var names = GetSector(group.Key)?.PlanetNames;
+                            int index = names == null ? -1 : FindPlanetDisplayNameIndex(names, planet.Name, planet.ObservedOrder);
+                            return BuildPlanetSectorDisplayName(planet, index >= 0 ? names![index] : null);
+                        })
                         .ToList());
 
             foreach (int sectorNumber in touchedSectors)
@@ -1497,8 +1523,8 @@ namespace TWXProxy.Core
             if (sector == null)
                 return;
 
-            string displayName = BuildPlanetSectorDisplayName(planet);
-            int currentIndex = FindPlanetDisplayNameIndex(sector.PlanetNames, displayName, planet.ObservedOrder);
+            int currentIndex = FindPlanetDisplayNameIndex(sector.PlanetNames, planet.Name, planet.ObservedOrder);
+            string displayName = BuildPlanetSectorDisplayName(planet, currentIndex >= 0 ? sector.PlanetNames[currentIndex] : null);
             if (currentIndex >= 0)
             {
                 int preferredIndex = planet.ObservedOrder - 1;
@@ -1511,9 +1537,11 @@ namespace TWXProxy.Core
                     }
                     return;
                 }
+                // Moving an existing sighting to a new order must not leave its old row behind.
+                sector.PlanetNames.RemoveAt(currentIndex);
             }
 
-            int previousIndex = FindPlanetDisplayNameIndex(sector.PlanetNames, previousName, planet.ObservedOrder);
+            int previousIndex = currentIndex >= 0 ? -1 : FindPlanetDisplayNameIndex(sector.PlanetNames, previousName, planet.ObservedOrder);
             if (previousIndex >= 0)
             {
                 int preferredIndex = planet.ObservedOrder - 1;
@@ -1523,6 +1551,7 @@ namespace TWXProxy.Core
                     SaveSector(sector);
                     return;
                 }
+                sector.PlanetNames.RemoveAt(previousIndex);
             }
 
             int insertIndex = planet.ObservedOrder > 0
@@ -1664,12 +1693,32 @@ namespace TWXProxy.Core
             false;
 
         private static string BuildPlanetSectorDisplayName(Planet planet)
+            => BuildPlanetSectorDisplayName(planet, null);
+
+        private static string BuildPlanetSectorDisplayName(Planet planet, string? observedDisplay)
         {
             string name = string.IsNullOrWhiteSpace(planet.Name) ? "." : planet.Name.Trim();
-            return planet.Shielded == true &&
-                   !name.Contains("(Shielded)", StringComparison.OrdinalIgnoreCase)
-                ? $"{name} (Shielded)"
-                : name;
+            // Sector strings are TWX27 display entries, not normalized planet names.
+            // Preserve the observed class and decorations when planet records refresh.
+            if (PlanetDisplayNamesMatch(observedDisplay, name))
+                name = observedDisplay!.Trim();
+
+            bool hasShieldSuffix = name.EndsWith("(Shielded)", StringComparison.OrdinalIgnoreCase);
+            bool shielded = planet.Shielded ?? hasShieldSuffix;
+            if (shielded && name.StartsWith("<<<<", StringComparison.Ordinal) &&
+                name.EndsWith(">>>> (Shielded)", StringComparison.OrdinalIgnoreCase))
+            {
+                return name;
+            }
+
+            if (hasShieldSuffix)
+                name = name[..^"(Shielded)".Length].TrimEnd();
+            if (name.StartsWith("<<<<", StringComparison.Ordinal))
+                name = name[4..].TrimStart();
+            if (name.EndsWith(">>>>", StringComparison.Ordinal))
+                name = name[..^4].TrimEnd();
+
+            return shielded ? $"<<<< {name} >>>> (Shielded)" : name;
         }
 
         /// <summary>Look up a planet by registry ID; returns null if unknown.</summary>
@@ -1689,7 +1738,7 @@ namespace TWXProxy.Core
         /// The result is ordered by registry ID so script-visible enumeration is stable.
         /// </summary>
         public List<Planet> GetPlanetsInSector(int sectorNumber) =>
-            _planets.Values
+            _planets.Select(entry => entry.Value)
                 .Where(p => p.LastSector == sectorNumber)
                 .OrderBy(p => p.ObservedOrder > 0 ? p.ObservedOrder : int.MaxValue)
                 .ThenBy(p => p.Id)
@@ -1779,6 +1828,7 @@ namespace TWXProxy.Core
             FuelColonists = planet.FuelColonists,
             OrganicsColonists = planet.OrganicsColonists,
             EquipmentColonists = planet.EquipmentColonists,
+            Treasury = planet.Treasury,
             ConstructionStatusKnown = planet.ConstructionStatusKnown,
             ConstructionType = planet.ConstructionType,
             ConstructionDaysRemaining = planet.ConstructionDaysRemaining,
@@ -1799,6 +1849,7 @@ namespace TWXProxy.Core
             left.FuelColonists == right.FuelColonists &&
             left.OrganicsColonists == right.OrganicsColonists &&
             left.EquipmentColonists == right.EquipmentColonists &&
+            left.Treasury == right.Treasury &&
             left.ConstructionStatusKnown == right.ConstructionStatusKnown &&
             string.Equals(left.ConstructionType, right.ConstructionType, StringComparison.Ordinal) &&
             left.ConstructionDaysRemaining == right.ConstructionDaysRemaining;
@@ -1819,6 +1870,7 @@ namespace TWXProxy.Core
             FuelColonists = incoming.FuelColonists >= 0 ? incoming.FuelColonists : existing.FuelColonists,
             OrganicsColonists = incoming.OrganicsColonists >= 0 ? incoming.OrganicsColonists : existing.OrganicsColonists,
             EquipmentColonists = incoming.EquipmentColonists >= 0 ? incoming.EquipmentColonists : existing.EquipmentColonists,
+            Treasury = incoming.Treasury >= 0 ? incoming.Treasury : existing.Treasury,
             ConstructionStatusKnown = incoming.ConstructionStatusKnown || existing.ConstructionStatusKnown,
             ConstructionType = incoming.ConstructionStatusKnown ? incoming.ConstructionType : existing.ConstructionType,
             ConstructionDaysRemaining = incoming.ConstructionStatusKnown ? incoming.ConstructionDaysRemaining : existing.ConstructionDaysRemaining,
@@ -1883,8 +1935,9 @@ namespace TWXProxy.Core
             int origin = sector.Number;
             var currentTargets = new HashSet<int>(sector.Warp.Where(w => w > 0));
 
-            foreach (var targetSector in _sectors.Values)
+            foreach (var entry in _sectors)
             {
+                SectorData targetSector = entry.Value;
                 if (!currentTargets.Contains(targetSector.Number))
                     targetSector.WarpsIn.Remove(origin);
             }
@@ -1969,6 +2022,10 @@ namespace TWXProxy.Core
                 return false;
 
             var sector = _sectors.GetOrAdd(sectorNumber, number => new SectorData { Number = number });
+            bool isBustParameter = string.Equals(varName, DatabaseConstants.BustParameterName, StringComparison.OrdinalIgnoreCase);
+            bool wasBusted = isBustParameter &&
+                sector.Variables.TryGetValue(DatabaseConstants.BustParameterName, out string? previousBust) &&
+                IsTruthySectorParameter(previousBust);
             bool changed;
 
             if (string.IsNullOrEmpty(value))
@@ -1986,21 +2043,25 @@ namespace TWXProxy.Core
                 changed = false;
             }
 
-            if (string.Equals(varName, DatabaseConstants.BustParameterName, StringComparison.OrdinalIgnoreCase))
+            if (isBustParameter)
             {
                 if (IsTruthySectorParameter(value))
                 {
-                    string bustDate = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                    if (!sector.Variables.TryGetValue(DatabaseConstants.BustDateParameterName, out string? currentBustDate) ||
-                        !string.Equals(currentBustDate, bustDate, StringComparison.Ordinal))
+                    // Repeated flag writes must not renew a bust or invent a timestamp for a legacy record.
+                    if (!wasBusted)
                     {
-                        sector.Variables[DatabaseConstants.BustDateParameterName] = bustDate;
+                        var now = DateTimeOffset.UtcNow;
+                        sector.Variables[DatabaseConstants.BustDateParameterName] =
+                            now.LocalDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                        sector.Variables[DatabaseConstants.BustTimeParameterName] =
+                            now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
                         changed = true;
                     }
                 }
-                else if (sector.Variables.Remove(DatabaseConstants.BustDateParameterName))
+                else
                 {
-                    changed = true;
+                    changed |= sector.Variables.Remove(DatabaseConstants.BustDateParameterName);
+                    changed |= sector.Variables.Remove(DatabaseConstants.BustTimeParameterName);
                 }
             }
 
@@ -2033,6 +2094,7 @@ namespace TWXProxy.Core
                 sector.Variables.Remove(DatabaseConstants.BustParameterName);
                 sector.Variables.Remove(DatabaseConstants.FakeBustParameterName);
                 sector.Variables.Remove(DatabaseConstants.BustDateParameterName);
+                sector.Variables.Remove(DatabaseConstants.BustTimeParameterName);
                 cleared++;
             }
 
@@ -2218,51 +2280,62 @@ namespace TWXProxy.Core
                 return new List<int> { fromSector };
             }
 
-            var avoids = avoidSectors ?? new HashSet<int>();
-            var visited = new bool[_header.Sectors + 1];
-            var previous = new int[_header.Sectors + 1];
-            var queue = new Queue<int>();
-
-            // Match TWX27 PlotWarpCourse semantics: the start sector itself is
-            // always allowed even if it appears in the avoids set.
-            visited[fromSector] = true;
-            queue.Enqueue(fromSector);
-
-            while (queue.Count > 0)
+            int length = _header.Sectors + 1;
+            bool[] visited = ArrayPool<bool>.Shared.Rent(length);
+            int[] previous = ArrayPool<int>.Shared.Rent(length);
+            int[] queue = ArrayPool<int>.Shared.Rent(length);
+            try
             {
-                int focus = queue.Dequeue();
-                var sector = GetSector(focus);
-                if (sector == null)
-                    continue;
+                Array.Clear(visited, 0, length);
+                // Match TWX27 PlotWarpCourse semantics: the start sector itself is
+                // always allowed even if it appears in the avoids set.
+                visited[fromSector] = true;
+                previous[fromSector] = 0;
+                queue[0] = fromSector;
+                int head = 0;
+                int tail = 1;
 
-                foreach (var warp in sector.Warp.Where(w => w > 0 && w <= _header.Sectors))
+                while (head < tail)
                 {
-                    int adjacent = warp;
-                    if (avoids.Contains(adjacent) || visited[adjacent])
+                    int focus = queue[head++];
+                    var sector = GetSector(focus);
+                    if (sector == null)
                         continue;
 
-                    previous[adjacent] = focus;
-
-                    if (adjacent == toSector)
+                    foreach (int adjacent in sector.Warp)
                     {
-                        var result = new List<int>();
-                        int current = adjacent;
-                        while (current > 0)
+                        if (adjacent < 1 || adjacent > _header.Sectors ||
+                            visited[adjacent] || (avoidSectors?.Contains(adjacent) ?? false))
+                            continue;
+
+                        previous[adjacent] = focus;
+                        if (adjacent == toSector)
                         {
-                            result.Add(current);
-                            current = previous[current];
+                            var result = new List<int>();
+                            int current = adjacent;
+                            while (current > 0)
+                            {
+                                result.Add(current);
+                                current = previous[current];
+                            }
+
+                            result.Reverse();
+                            return result;
                         }
 
-                        result.Reverse();
-                        return result;
+                        visited[adjacent] = true;
+                        queue[tail++] = adjacent;
                     }
-
-                    visited[adjacent] = true;
-                    queue.Enqueue(adjacent);
                 }
-            }
 
-            return new List<int>();
+                return new List<int>();
+            }
+            finally
+            {
+                ArrayPool<bool>.Shared.Return(visited);
+                ArrayPool<int>.Shared.Return(previous);
+                ArrayPool<int>.Shared.Return(queue);
+            }
         }
 
         public IReadOnlyList<MajorSpaceLaneRoute> CalculateMajorSpaceLaneRoutes(bool markSectorParameters = false)
@@ -2651,30 +2724,23 @@ namespace TWXProxy.Core
             if (startSector < 1 || startSector > _header.Sectors)
                 return new List<int>();
 
-            var visited = new HashSet<int>();
-            var queue = new Queue<int>();
-            var result = new List<int>();
-            var avoids = avoidSectors ?? new HashSet<int>();
+            var visited = new bool[_header.Sectors + 1];
+            var result = new List<int> { startSector };
+            visited[startSector] = true;
 
-            visited.Add(startSector);
-            queue.Enqueue(startSector);
-            result.Add(startSector);
-
-            while (queue.Count > 0)
+            for (int head = 0; head < result.Count; head++)
             {
-                int currentSector = queue.Dequeue();
-                var sector = GetSector(currentSector);
+                var sector = GetSector(result[head]);
                 if (sector == null)
                     continue;
 
-                foreach (var warp in sector.Warp.Where(w => w > 0 && w <= _header.Sectors))
+                foreach (int neighbor in sector.Warp)
                 {
-                    int neighbor = warp;
-                    if (avoids.Contains(neighbor) || visited.Contains(neighbor))
+                    if (neighbor < 1 || neighbor > _header.Sectors || visited[neighbor] ||
+                        (avoidSectors?.Contains(neighbor) ?? false))
                         continue;
 
-                    visited.Add(neighbor);
-                    queue.Enqueue(neighbor);
+                    visited[neighbor] = true;
                     result.Add(neighbor);
                 }
             }

@@ -6,33 +6,58 @@ namespace MTC;
 
 public partial class MainWindow
 {
-    private MtcJsonRpcServer? _jsonRpcServer;
-
-    private void ApplyJsonRpcPreferences()
+    private void ApplyJsonRpcPreferences(bool preferBoundTab = false)
     {
-        try
+        foreach (MtcTabPrototype tab in _mtcTabs)
         {
-            EmbeddedMtcJsonRpcConfig jsonRpcPrefs = GetCurrentJsonRpcConfig();
-            bool shouldEnable = jsonRpcPrefs.Enabled &&
-                                HasMtcJsonRpcGameContext(_embeddedGameConfig, _embeddedGameName, _sessionDb, _gameInstance);
-            if (!shouldEnable && _jsonRpcServer == null)
-                return;
-
-            _jsonRpcServer ??= new MtcJsonRpcServer(BuildMtcRpcBridge());
-            _jsonRpcServer.ApplyOptions(new MtcJsonRpcServerOptions
+            EmbeddedGameConfig? config = ReferenceEquals(tab, _boundMtcTab)
+                ? _embeddedGameConfig : tab.EmbeddedGameConfig;
+            string gameName = config?.Name ?? string.Empty;
+            if (tab.JsonRpcEnabled && !string.Equals(tab.JsonRpcGameName, gameName, StringComparison.OrdinalIgnoreCase))
             {
-                Enabled = shouldEnable,
-                BindAddress = AppPreferences.NormalizeJsonRpcBindAddress(jsonRpcPrefs.BindAddress),
-                Port = AppPreferences.NormalizeJsonRpcPort(jsonRpcPrefs.Port),
-                AuthToken = AppPreferences.NormalizeJsonRpcAuthToken(jsonRpcPrefs.AuthToken),
-                ApprovalLevel = MtcRpcApprovalLevels.Parse(jsonRpcPrefs.ApprovalLevel),
-            });
-        }
-        catch (Exception ex)
-        {
-            Core.GlobalModules.DebugLog($"[MTC.JsonRpc] failed to apply preferences: {ex}\n");
-            _parser.Feed($"\x1b[1;31m[JSON-RPC failed: {ex.Message}]\x1b[0m\r\n");
-            _buffer.Dirty = true;
+                tab.JsonRpcEnabled = false;
+                tab.JsonRpcServer?.Stop();
+            }
+            if (!tab.JsonRpcEnabled || !tab.IsLiveSession || Volatile.Read(ref tab.Closed) != 0 || config == null)
+            {
+                tab.JsonRpcServer?.Stop();
+                continue;
+            }
+
+            try
+            {
+                config.Mtc ??= new EmbeddedMtcConfig();
+                config.Mtc.JsonRpc ??= new EmbeddedMtcJsonRpcConfig();
+                EmbeddedMtcJsonRpcConfig prefs = config.Mtc.JsonRpc;
+                if (string.IsNullOrWhiteSpace(prefs.AuthToken))
+                {
+                    prefs.AuthToken = AppPreferences.GenerateJsonRpcAuthToken();
+                    ExecuteInMtcTabSession(tab, RequestCurrentGameConfigSave);
+                }
+                tab.JsonRpcServer ??= new MtcJsonRpcServer(BuildMtcRpcBridge(tab));
+                tab.JsonRpcServer.ApplyOptions(new MtcJsonRpcServerOptions
+                {
+                    Enabled = true,
+                    BindAddress = AppPreferences.NormalizeJsonRpcBindAddress(prefs.BindAddress),
+                    Port = AppPreferences.NormalizeJsonRpcPort(prefs.Port),
+                    AuthToken = AppPreferences.NormalizeJsonRpcAuthToken(prefs.AuthToken),
+                    ApprovalLevel = MtcRpcApprovalLevels.Parse(prefs.ApprovalLevel),
+                });
+                int listeningPort = tab.JsonRpcServer.ListeningPort;
+                tab.JsonRpcLastError = string.Empty;
+                if (listeningPort > 0 && listeningPort != prefs.Port)
+                {
+                    prefs.Port = listeningPort;
+                    ExecuteInMtcTabSession(tab, RequestCurrentGameConfigSave);
+                }
+            }
+            catch (Exception ex)
+            {
+                tab.JsonRpcEnabled = false;
+                tab.JsonRpcServer?.Stop();
+                tab.JsonRpcLastError = ex.Message;
+                Core.GlobalModules.DebugLog($"[MTC.JsonRpc] failed to start for {gameName}: {ex}\n");
+            }
         }
     }
 
@@ -46,36 +71,47 @@ public partial class MainWindow
         return _embeddedGameConfig.Mtc.JsonRpc;
     }
 
-    private static bool HasMtcJsonRpcGameContext(
-        EmbeddedGameConfig? config,
-        string? gameName,
-        Core.ModDatabase? sessionDb,
-        Core.GameInstance? gameInstance)
+    private MtcRpcBridge BuildMtcRpcBridge(MtcTabPrototype owner)
     {
-        if (config != null || sessionDb != null || gameInstance != null)
-            return true;
+        Task<T> InOwner<T>(Func<Task<T>> action)
+            => ExecuteInOptionalMtcTabSessionAsync(owner, () =>
+            {
+                if (Volatile.Read(ref owner.Closed) != 0 || !owner.JsonRpcEnabled)
+                    throw new MtcRpcException(-32005, "This proxy session is no longer available.");
+                return action();
+            });
+        bool IsOwnGame(string? gameName)
+            => string.IsNullOrWhiteSpace(gameName) ||
+               string.Equals(gameName, GetMtcTabGameIdentity(owner), StringComparison.OrdinalIgnoreCase);
 
-        string normalizedGameName = NormalizeGameName(gameName);
-        return !string.IsNullOrWhiteSpace(normalizedGameName) &&
-               !IsGeneratedPlaceholderGameName(normalizedGameName);
-    }
-
-    private MtcRpcBridge BuildMtcRpcBridge()
-        => new()
+        return new MtcRpcBridge
         {
-            GetContextAsync = BuildMtcRpcContextAsync,
-            GetRecentEventsAsync = GetMtcRpcRecentEventsAsync,
-            QuerySectorAsync = QueryMtcRpcSectorAsync,
-            ListScriptsAsync = ListMtcRpcScriptsAsync,
-            GetDebugSettingsAsync = GetMtcRpcDebugSettingsAsync,
-            SetDebugSettingsAsync = SetMtcRpcDebugSettingsAsync,
-            SendCommandAsync = SendMtcRpcCommandAsync,
-            SendPromptCommandAsync = SendMtcRpcPromptCommandAsync,
-            RunMombotCommandAsync = ExecuteGameAgentMombotCommandAsync,
-            RunScriptAsync = RunMtcRpcScriptAsync,
-            StopScriptAsync = StopMtcRpcScriptAsync,
-            ApproveActionAsync = ApproveMtcRpcActionAsync,
+            GetContextAsync = count => InOwner(() => BuildMtcRpcContextAsync(count)),
+            GetRecentEventsAsync = (limit, ansi) => InOwner(() => GetMtcRpcRecentEventsAsync(limit, ansi)),
+            QuerySectorAsync = sector => InOwner(() => QueryMtcRpcSectorAsync(sector)),
+            GetPortAsync = (name, sector) => InOwner(() => InvokeMtcRpcUiAsync(() => Task.FromResult(
+                MtcRpcPortData.Read(_sessionDb, GetGameAgentGameName(), name, sector)))),
+            UpdatePortAsync = request => InOwner(() => InvokeMtcRpcUiAsync(() =>
+            {
+                if (Volatile.Read(ref owner.Closed) != 0 || !owner.JsonRpcEnabled)
+                    throw new MtcRpcException(-32005, "This proxy session is no longer available.");
+                return Task.FromResult(MtcRpcPortData.Update(_sessionDb, GetGameAgentGameName(), request));
+            })),
+            ListScriptsAsync = () => InOwner(ListMtcRpcScriptsAsync),
+            GetDebugSettingsAsync = name => InOwner(() =>
+                IsOwnGame(name) ? GetMtcRpcDebugSettingsAsync(name) :
+                throw new MtcRpcException(-32005, "The requested game belongs to another proxy session.")),
+            SetDebugSettingsAsync = (name, patch) => InOwner(() =>
+                IsOwnGame(name) ? SetMtcRpcDebugSettingsAsync(name, patch) :
+                throw new MtcRpcException(-32005, "The requested game belongs to another proxy session.")),
+            SendCommandAsync = (command, enter) => InOwner(() => SendMtcRpcCommandAsync(owner, command, enter)),
+            SendPromptCommandAsync = request => InOwner(() => SendMtcRpcPromptCommandAsync(owner, request)),
+            RunMombotCommandAsync = command => InOwner(() => ExecuteGameAgentMombotCommandAsync(command)),
+            RunScriptAsync = script => InOwner(() => RunMtcRpcScriptAsync(script)),
+            StopScriptAsync = (id, name) => InOwner(() => StopMtcRpcScriptAsync(id, name)),
+            ApproveActionAsync = (action, details) => InOwner(() => ApproveMtcRpcActionAsync(action, details)),
         };
+    }
 
     private Task<MtcRpcDebugSnapshot> GetMtcRpcDebugSettingsAsync(string? gameName)
         => InvokeMtcRpcDebugUiAsync(gameName, () => Task.FromResult(
@@ -97,19 +133,19 @@ public partial class MainWindow
 
     private Task<T> InvokeMtcRpcDebugUiAsync<T>(string? gameName, Func<Task<T>> action)
     {
+        var callerTab = ResolveCurrentMtcTabContext();
         var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         Dispatcher.UIThread.Post(async () =>
         {
             try
             {
-                // The RPC listener is window-wide. Do not inherit the tab that
-                // happened to start its background accept loop.
-                var owner = string.IsNullOrWhiteSpace(gameName) ? ActiveMtcTab :
-                    _mtcTabs.SingleOrDefault(tab => string.Equals(GetMtcTabGameIdentity(tab),
-                        gameName, StringComparison.OrdinalIgnoreCase));
-                if (owner == null || string.IsNullOrWhiteSpace(GetMtcTabGameIdentity(owner)))
-                    throw new MtcRpcException(-32005, "The requested game tab is not open.");
-                completion.SetResult(await ExecuteInOptionalMtcTabSessionAsync(owner, action));
+                if (callerTab == null || Volatile.Read(ref callerTab.Closed) != 0 || !callerTab.JsonRpcEnabled ||
+                    string.IsNullOrWhiteSpace(GetMtcTabGameIdentity(callerTab)))
+                    throw new MtcRpcException(-32005, "This proxy session is no longer available.");
+                if (!string.IsNullOrWhiteSpace(gameName) &&
+                    !string.Equals(gameName, GetMtcTabGameIdentity(callerTab), StringComparison.OrdinalIgnoreCase))
+                    throw new MtcRpcException(-32005, "The requested game belongs to another proxy session.");
+                completion.SetResult(await ExecuteInOptionalMtcTabSessionAsync(callerTab, action));
             }
             catch (Exception ex)
             {
@@ -168,10 +204,10 @@ public partial class MainWindow
         return context.RunningScripts;
     }
 
-    private Task<MtcRpcActionResult> SendMtcRpcCommandAsync(string command, bool appendEnter)
-        => InvokeMtcRpcUiAsync(() =>
+    private Task<MtcRpcActionResult> SendMtcRpcCommandAsync(MtcTabPrototype owner, string command, bool appendEnter)
+        => ExecuteInOptionalMtcTabSessionAsync(owner, () =>
         {
-            if (!IsMtcRpcConnected())
+            if (Volatile.Read(ref owner.Closed) != 0 || !IsMtcRpcConnected())
                 return Task.FromResult(MtcRpcActionResult.Fail("No active game connection."));
 
             string payload = command ?? string.Empty;
@@ -179,10 +215,12 @@ public partial class MainWindow
                 payload += "\r";
 
             byte[] bytes = Encoding.Latin1.GetBytes(payload);
-            if (_termCtrl.SendInput == null)
+            // The visible terminal stays bound to the selected tab during background-tab RPC.
+            var sendInput = owner.TerminalInputHandler;
+            if (sendInput == null)
                 return Task.FromResult(MtcRpcActionResult.Fail("Terminal input is not available."));
 
-            _termCtrl.SendInput.Invoke(bytes);
+            sendInput(bytes);
             return Task.FromResult(MtcRpcActionResult.Ok("Command submitted through the MTC terminal input path.", new Dictionary<string, string>
             {
                 ["bytes"] = bytes.Length.ToString(),

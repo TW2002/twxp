@@ -158,7 +158,7 @@ public sealed class MacroPlayDialog : Window
             {
                 new TextBlock
                 {
-                    Text = "Times to Play (1-1000)",
+                    Text = "Times to Play",
                     Foreground = FgLabel,
                     FontWeight = FontWeight.Bold,
                 },
@@ -389,9 +389,9 @@ public sealed class MacroPlayDialog : Window
     {
         ClearMessages();
 
-        if (!int.TryParse((_countTextBox.Text ?? string.Empty).Trim(), out int count) || count < 1 || count > 1000)
+        if (!int.TryParse((_countTextBox.Text ?? string.Empty).Trim(), out int count) || count < 1)
         {
-            ShowError("Enter a whole number from 1 to 1000.");
+            ShowError("Enter a positive whole number of plays.");
             return false;
         }
 

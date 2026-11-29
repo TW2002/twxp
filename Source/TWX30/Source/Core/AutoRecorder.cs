@@ -38,6 +38,7 @@ namespace TWXProxy.Core
         private SectorPos _sectorPos;
         private int _activeSectorDisplaySector;
         private bool _activeSectorDisplaySawPort;
+        private bool _activeSectorDisplaySawPlanets;
         private bool _activeSectorDisplayHadCachedPort;
         private readonly Trader _currentTrader = new();
         private readonly Ship _currentShip = new();
@@ -72,6 +73,7 @@ namespace TWXProxy.Core
         private int _lastLandListPlanetId;
         private int _activePlanetDetailId;
         private int _landedPlanetId;
+        private int _pendingLandingPlanetId;
         private int _landListPlanetIndex;
         private bool _pendingPlanetConstructionCompletion;
         private readonly List<bool> _pendingLandListShielded = new();
@@ -89,8 +91,15 @@ namespace TWXProxy.Core
         private int _portReportSector;   // Sector whose port is being updated
         private bool _portReportHasFuel;  // Fuel Ore line was received
         private bool _portReportHasOrg;   // Organics line was received
+        private bool _portReportNeedsClassInference;
         private int _pendingPortReportSectorOverride;
         private PortStaticSnapshot? _portReportOriginalSnapshot;
+
+        private int _pendingPortConstructionSector;
+        private byte _pendingPortConstructionClass;
+        private int _pendingPortConstructionDays = -1;
+        private bool _pendingPortConstructionName;
+        private string _pendingPortConstructionPortName = string.Empty;
 
         // CIM (Computer Information Menu) download state.
         // Pascal: TDisplay dCIM → dPortCIM or dWarpCIM.
@@ -178,6 +187,7 @@ namespace TWXProxy.Core
             _sectorPos = SectorPos.None;
             _activeSectorDisplaySector = 0;
             _activeSectorDisplaySawPort = false;
+            _activeSectorDisplaySawPlanets = false;
             _activeSectorDisplayHadCachedPort = false;
             _currentTrader.DisplayLabel = "Traders";
             _currentTrader.Name = string.Empty;
@@ -193,6 +203,7 @@ namespace TWXProxy.Core
             _lastLandListPlanetId = 0;
             _activePlanetDetailId = 0;
             _landedPlanetId = 0;
+            _pendingLandingPlanetId = 0;
             _landListPlanetIndex = 0;
             _pendingLandListShielded.Clear();
             _dockArea = DockArea.None;
@@ -203,7 +214,9 @@ namespace TWXProxy.Core
             _portReportSector = 0;
             _portReportHasFuel = false;
             _portReportHasOrg = false;
+            _portReportNeedsClassInference = false;
             _pendingPortReportSectorOverride = 0;
+            ResetPendingPortConstruction();
             _inCIM = false;
             _inPortCIM = false;
             _inWarpCIM = false;
@@ -497,10 +510,6 @@ namespace TWXProxy.Core
             @"fighters in sector\s+(\d+)",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-        private static readonly Regex _rxDestroyedFriendlyFigs = new(
-            @"destroyed\s+([\d,]+)\s+of\s+your(?:\s+Corp's)?\s+fighters\s+in\s+sector\s+(\d+)",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
         private static readonly Regex _rxLostCorpFigsSector = new(
             @"^Your Corp's fighters in sector\s+(\d+)\s+lost\s+",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -577,6 +586,8 @@ namespace TWXProxy.Core
             if (TryProcessGenesisTorpedoState(trimmedLine))
                 return;
 
+            RecordPlanetTreasury(db, trimmedLine);
+
             if (TryProcessPrompt(db, rawLine, trimmedLine, ansiLine))
                 return;
 
@@ -617,6 +628,9 @@ namespace TWXProxy.Core
                 return;
 
             if (TryProcessWatcherState(db, rawLine, trimmedLine))
+                return;
+
+            if (TryProcessPortConstruction(db, trimmedLine))
                 return;
 
             if (TryGetOwnedPlanetScanKind(trimmedLine, out OwnedPlanetScanKind ownedPlanetScanKind))
@@ -945,6 +959,7 @@ namespace TWXProxy.Core
                     {
                         _activeSectorDisplaySector = sn;
                         _activeSectorDisplaySawPort = false;
+                        _activeSectorDisplaySawPlanets = false;
                         _activeSectorDisplayHadCachedPort = sec.SectorPort != null && !string.IsNullOrEmpty(sec.SectorPort.Name);
                         sec.Fighters = new SpaceObject();
                         sec.MinesArmid = new SpaceObject();
@@ -1090,11 +1105,13 @@ namespace TWXProxy.Core
                     _portReportSector = _pendingPortReportSectorOverride > 0 ? _pendingPortReportSectorOverride : _currentSector;
                     _portReportHasFuel = false;
                     _portReportHasOrg = false;
+                    _portReportNeedsClassInference = false;
                     _pendingPortReportSectorOverride = 0;
                     // Set port name now; product lines will fill BuyProduct/Amount/Percent
                     var sec = GetOrCreate(db, _portReportSector);
                     if (sec != null)
                     {
+                        _portReportNeedsClassInference = NeedsInferredPortClass(sec.SectorPort);
                         _portReportOriginalSnapshot = GlobalModules.DatabaseCorrectionLoggingEnabled
                             ? CapturePortStaticSnapshot(sec.SectorPort)
                             : null;
@@ -1277,6 +1294,8 @@ namespace TWXProxy.Core
                 var m = _rxPlanets.Match(trimmedLine);
                 if (m.Success)
                 {
+                    if (_activeSectorDisplaySector == _lastSector)
+                        _activeSectorDisplaySawPlanets = true;
                     var sector = GetOrCreate(db, _lastSector);
                     if (sector != null)
                     {
@@ -1368,10 +1387,133 @@ namespace TWXProxy.Core
 
         // ── Private helpers ────────────────────────────────────────────────────
 
+        private bool TryProcessPortConstruction(ModDatabase db, string line)
+        {
+            if (line.Equals("<Construct Starbase>", StringComparison.OrdinalIgnoreCase))
+            {
+                ResetPendingPortConstruction();
+                _pendingPortConstructionSector = _currentSector;
+                return true;
+            }
+
+            if (_pendingPortConstructionSector <= 0)
+                return false;
+
+            const string classPrefix = "Port Class ";
+            int classEnd = line.IndexOf(" will require ", StringComparison.OrdinalIgnoreCase);
+            if (line.StartsWith(classPrefix, StringComparison.OrdinalIgnoreCase) && classEnd > classPrefix.Length)
+            {
+                if (byte.TryParse(line.AsSpan(classPrefix.Length, classEnd - classPrefix.Length), out byte portClass) &&
+                    portClass is >= 1 and <= 8)
+                    _pendingPortConstructionClass = portClass;
+                return true;
+            }
+
+            const string daysMarker = " units of Ore/day for ";
+            int daysStart = line.IndexOf(daysMarker, StringComparison.OrdinalIgnoreCase);
+            if (daysStart >= 0)
+            {
+                ReadOnlySpan<char> days = line.AsSpan(daysStart + daysMarker.Length);
+                int daysEnd = days.IndexOf(' ');
+                if (daysEnd > 0 && byte.TryParse(days[..daysEnd], out byte count))
+                    _pendingPortConstructionDays = count;
+                return true;
+            }
+
+            const string namePrompt = "What do you want to name this StarPort?";
+            if (line.StartsWith(namePrompt, StringComparison.OrdinalIgnoreCase))
+            {
+                _pendingPortConstructionName = true;
+                string name = line[namePrompt.Length..].Trim();
+                if (name.Length > 0)
+                {
+                    _pendingPortConstructionPortName = name;
+                    _pendingPortConstructionName = false;
+                }
+                return true;
+            }
+
+            if (line.StartsWith("For building this Starport, you receive ", StringComparison.OrdinalIgnoreCase))
+            {
+                // The menu and name entry alone do not prove that construction succeeded.
+                if (_pendingPortConstructionClass > 0 && _pendingPortConstructionDays >= 0 &&
+                    _pendingPortConstructionPortName.Length > 0)
+                {
+                    var sector = GetOrCreate(db, _pendingPortConstructionSector);
+                    if (sector != null)
+                    {
+                        byte portClass = _pendingPortConstructionClass;
+                        var port = new Port
+                        {
+                            Name = _pendingPortConstructionPortName,
+                            ClassIndex = portClass,
+                            BuildTime = (byte)_pendingPortConstructionDays,
+                            Update = DateTime.Now,
+                        };
+                        port.BuyProduct[ProductType.FuelOre] = portClass is 1 or 2 or 6 or 8;
+                        port.BuyProduct[ProductType.Organics] = portClass is 1 or 3 or 5 or 8;
+                        port.BuyProduct[ProductType.Equipment] = portClass is 2 or 3 or 4 or 8;
+                        sector.SectorPort = port;
+                        if (_activeSectorDisplaySector == sector.Number)
+                            _activeSectorDisplaySawPort = true;
+                        db.SaveSector(sector);
+                        GlobalModules.AutoRecorderDebugLog($"[AutoRecorder] Port construction confirmed: sector={sector.Number} name='{port.Name}' class={portClass} days={port.BuildTime}\n");
+                    }
+                }
+                ResetPendingPortConstruction();
+                return true;
+            }
+
+            if (_pendingPortConstructionName)
+            {
+                if (line.StartsWith("[---", StringComparison.Ordinal) && line.EndsWith("]", StringComparison.Ordinal))
+                    return true;
+                _pendingPortConstructionPortName = line;
+                _pendingPortConstructionName = false;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void ResetPendingPortConstruction()
+        {
+            _pendingPortConstructionSector = 0;
+            _pendingPortConstructionClass = 0;
+            _pendingPortConstructionDays = -1;
+            _pendingPortConstructionName = false;
+            _pendingPortConstructionPortName = string.Empty;
+        }
+
         private bool TryProcessPrompt(ModDatabase? db, string rawLine, string trimmedLine, string? ansiLine = null)
         {
             if (string.IsNullOrEmpty(trimmedLine))
                 return false;
+
+            const string landingPrompt = "Land on which planet <Q to abort> ?";
+            if (trimmedLine.StartsWith("<Preparing ship to land", StringComparison.OrdinalIgnoreCase) ||
+                trimmedLine.StartsWith(landingPrompt, StringComparison.OrdinalIgnoreCase))
+            {
+                _activePlanetDetailId = 0;
+                _landedPlanetId = 0;
+                _pendingLandingPlanetId = 0;
+                if (trimmedLine.StartsWith(landingPrompt, StringComparison.OrdinalIgnoreCase) &&
+                    int.TryParse(trimmedLine.AsSpan(landingPrompt.Length).Trim(), out int landingId) && landingId > 0)
+                    _pendingLandingPlanetId = landingId;
+            }
+            else if (trimmedLine.StartsWith("Landing sequence engaged", StringComparison.OrdinalIgnoreCase) &&
+                     _pendingLandingPlanetId > 0)
+            {
+                _landedPlanetId = _pendingLandingPlanetId;
+                _pendingLandingPlanetId = 0;
+                db?.SavePlanet(new Planet { Id = _landedPlanetId, LastSector = _currentSector });
+            }
+            else if (trimmedLine.StartsWith("Blasting off from", StringComparison.OrdinalIgnoreCase))
+            {
+                _activePlanetDetailId = 0;
+                _landedPlanetId = 0;
+                _pendingLandingPlanetId = 0;
+            }
 
             if (_inWarpLane &&
                 (trimmedLine.StartsWith("Command [TL=", StringComparison.Ordinal) ||
@@ -1386,6 +1528,7 @@ namespace TWXProxy.Core
                 FinalizeActiveSectorDisplay(db);
                 ResetPromptDisplays(db, preservePortReport: _inPortReport || _pendingPortReportSectorOverride > 0);
                 _landedPlanetId = 0;
+                _pendingLandingPlanetId = 0;
 
                 var mc = _rxCommandSector.Match(trimmedLine);
                 if (mc.Success && int.TryParse(mc.Groups[1].Value, out int csn))
@@ -1681,6 +1824,66 @@ namespace TWXProxy.Core
             _pendingDockPurchaseItemName = purchase.Groups[1].Value;
             _pendingDockPurchaseQuantity = quantity;
             return true;
+        }
+
+        private void RecordPlanetTreasury(ModDatabase db, string line)
+        {
+            int planetId = _activePlanetDetailId > 0 ? _activePlanetDetailId : _landedPlanetId;
+            if (planetId <= 0)
+                return;
+
+            const string detailPrefix = "Planet has a level ";
+            const string detailMarker = " Citadel, treasury contains ";
+            const string citadelPrefix = "Citadel treasury contains ";
+            const string transferMarker = " credits, and the Treasury has ";
+            ReadOnlySpan<char> amount;
+            bool hasCreditsSuffix;
+            if (line.StartsWith(detailPrefix, StringComparison.Ordinal))
+            {
+                int marker = line.IndexOf(detailMarker, StringComparison.Ordinal);
+                if (marker < 0)
+                    return;
+                amount = line.AsSpan(marker + detailMarker.Length);
+                hasCreditsSuffix = true;
+            }
+            else if (line.StartsWith(citadelPrefix, StringComparison.Ordinal))
+            {
+                amount = line.AsSpan(citadelPrefix.Length);
+                hasCreditsSuffix = true;
+            }
+            else if (line.StartsWith("You have ", StringComparison.Ordinal))
+            {
+                int marker = line.IndexOf(transferMarker, StringComparison.Ordinal);
+                if (marker < 0)
+                    return;
+                amount = line.AsSpan(marker + transferMarker.Length);
+                hasCreditsSuffix = false;
+            }
+            else
+                return;
+
+            if (hasCreditsSuffix)
+            {
+                const string suffix = " credits.";
+                if (!amount.EndsWith(suffix, StringComparison.Ordinal))
+                    return;
+                amount = amount[..^suffix.Length];
+            }
+
+            // Parse only a complete nonnegative server balance, never a partial prompt or overflow.
+            long balance = 0;
+            bool digitSeen = false;
+            foreach (char ch in amount)
+            {
+                if (ch == ',')
+                    continue;
+                if (ch < '0' || ch > '9' || balance > (long.MaxValue - (ch - '0')) / 10)
+                    return;
+                balance = balance * 10 + ch - '0';
+                digitSeen = true;
+            }
+            if (digitSeen)
+                db.SavePlanet(new Planet { Id = planetId, Treasury = balance });
         }
 
         private bool TryProcessPlanetConstructionStatus(ModDatabase db, string trimmedLine)
@@ -2343,6 +2546,8 @@ namespace TWXProxy.Core
                 GlobalModules.AutoRecorderDebugLog($"[AutoRecorder] Cleared cached port for sector {sectorNumber} after live sector display showed no port\n");
             }
 
+            if (!_activeSectorDisplaySawPlanets)
+                sector.PlanetNames.Clear();
             SyncSectorPlanetSightings(db, sector);
             SyncSectorDeploymentMarkers(db, sector);
 
@@ -2354,11 +2559,13 @@ namespace TWXProxy.Core
             GlobalModules.AutoRecorderDebugLog($"[AutoRecorder] SectorCompleted sector={sectorNumber}\n");
             _activeSectorDisplaySector = 0;
             _activeSectorDisplaySawPort = false;
+            _activeSectorDisplaySawPlanets = false;
             _activeSectorDisplayHadCachedPort = false;
         }
 
         private void ResetPromptDisplays(ModDatabase? db, bool preservePortReport = false)
         {
+            ResetPendingPortConstruction();
             if (db != null)
                 FinalizeWarpLane(db);
             else
@@ -2377,6 +2584,7 @@ namespace TWXProxy.Core
                 _portReportSector = 0;
                 _portReportHasFuel = false;
                 _portReportHasOrg = false;
+                _portReportNeedsClassInference = false;
                 _pendingPortReportSectorOverride = 0;
             }
             _inCIM = false;
@@ -2409,6 +2617,7 @@ namespace TWXProxy.Core
             _pendingLandListShielded.Clear();
             _activeSectorDisplaySector = 0;
             _activeSectorDisplaySawPort = false;
+            _activeSectorDisplaySawPlanets = false;
             _activeSectorDisplayHadCachedPort = false;
         }
 
@@ -2766,6 +2975,7 @@ namespace TWXProxy.Core
                 FuelColonists = existing?.FuelColonists ?? -1,
                 OrganicsColonists = existing?.OrganicsColonists ?? -1,
                 EquipmentColonists = existing?.EquipmentColonists ?? -1,
+                Treasury = existing?.Treasury ?? -1,
                 ConstructionStatusKnown = existing?.ConstructionStatusKnown ?? false,
                 ConstructionType = existing?.ConstructionType ?? string.Empty,
                 ConstructionDaysRemaining = existing?.ConstructionDaysRemaining ?? -1,
@@ -3636,8 +3846,16 @@ namespace TWXProxy.Core
             if (trimmedLine.StartsWith("The Federation We destroyed your Corp's", StringComparison.OrdinalIgnoreCase))
             {
                 var m = _rxDestroyedFigsSector.Match(trimmedLine);
-                if (m.Success && int.TryParse(m.Groups[1].Value, out int sector))
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int sector) &&
+                    sector > 0 && sector <= db.SectorCount)
                 {
+                    var cleared = GetOrCreate(db, sector);
+                    if (cleared == null)
+                        return false;
+                    cleared.Fighters.Quantity = 0;
+                    cleared.Fighters.Owner = string.Empty;
+                    cleared.Fighters.FigType = FighterType.None;
+                    db.SaveSector(cleared);
                     db.SetSectorVar(sector, "MSLSEC", "1");
                     RemoveFigMarker(db, sector);
                     GlobalModules.AutoRecorderDebugLog($"[AutoRecorder] Federation erased corp figs sector={sector} msl=1\n");
@@ -3645,30 +3863,49 @@ namespace TWXProxy.Core
                 }
             }
 
+            if (TryParseFriendlyFighterLoss(trimmedLine, out int lostSector, out int destroyed))
             {
-                var m = _rxDestroyedFriendlyFigs.Match(trimmedLine);
-                if (m.Success &&
-                    int.TryParse(m.Groups[2].Value, out int sector) &&
-                    sector > 0)
-                {
-                    int destroyed = ParseCommaInt(m.Groups[1].Value);
-                    ApplyFriendlyFighterLoss(db, sector, destroyed);
-                    return true;
-                }
-            }
-
-            if (trimmedLine.Contains(" of your fighters in sector ", StringComparison.OrdinalIgnoreCase) &&
-                trimmedLine.Contains(" destroyed ", StringComparison.OrdinalIgnoreCase))
-            {
-                var m = _rxDestroyedFigsSector.Match(trimmedLine);
-                if (m.Success && int.TryParse(m.Groups[1].Value, out int sector))
-                {
-                    RemoveFigMarker(db, sector);
-                    return true;
-                }
+                ApplyFriendlyFighterLoss(db, lostSector, destroyed);
+                return true;
             }
 
             return false;
+        }
+
+        private static bool TryParseFriendlyFighterLoss(string line, out int sector, out int destroyed)
+        {
+            sector = destroyed = 0;
+            const string verb = " destroyed ";
+            int attackerEnd = line.IndexOf(verb, StringComparison.OrdinalIgnoreCase);
+            if (attackerEnd <= 0)
+                return false;
+
+            // This report starts with a variable attacker name, not a fixed header.
+            // Display labels, quoted text and embedded prompts are not attacker names.
+            ReadOnlySpan<char> attacker = line.AsSpan(0, attackerEnd);
+            if (attacker.IndexOfAny(':', '>', '<') >= 0 || attacker[0] is '\'' or '`')
+                return false;
+
+            ReadOnlySpan<char> rest = line.AsSpan(attackerEnd + verb.Length);
+            int amountEnd = rest.IndexOf(' ');
+            if (amountEnd <= 0 ||
+                !int.TryParse(rest[..amountEnd], NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out destroyed) ||
+                destroyed <= 0)
+                return false;
+
+            rest = rest[amountEnd..];
+            const string personal = " of your fighters in sector ";
+            const string corporate = " of your Corp's fighters in sector ";
+            if (rest.StartsWith(personal, StringComparison.OrdinalIgnoreCase))
+                rest = rest[personal.Length..];
+            else if (rest.StartsWith(corporate, StringComparison.OrdinalIgnoreCase))
+                rest = rest[corporate.Length..];
+            else
+                return false;
+
+            if (rest.EndsWith(".", StringComparison.Ordinal))
+                rest = rest[..^1];
+            return int.TryParse(rest, NumberStyles.None, CultureInfo.InvariantCulture, out sector) && sector > 0;
         }
 
         private static void ApplyFriendlyFighterLoss(ModDatabase db, int sectorNum, int destroyed)
@@ -3741,7 +3978,7 @@ namespace TWXProxy.Core
 
             string trimmed = line.TrimStart();
             if (trimmed.StartsWith(">", StringComparison.Ordinal) ||
-                trimmed.StartsWith("Received from Shipboard Computers", StringComparison.OrdinalIgnoreCase))
+                trimmed.StartsWith("Received from ", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -4135,14 +4372,15 @@ namespace TWXProxy.Core
             sector.SectorPort.ProductAmount[pt] = amt;
             sector.SectorPort.ProductPercent[pt] = pct;
 
-            // After Equipment line: derive ClassIndex from buy pattern if not already set,
-            // then timestamp and close the report block.
+            // A commerce report has commodity data, but no authoritative port class.
             if (pt == ProductType.Equipment && _portReportHasFuel && _portReportHasOrg)
             {
-                byte derivedClass = DeriveClassIndex(
-                    sector.SectorPort.BuyProduct[ProductType.FuelOre],
-                    sector.SectorPort.BuyProduct[ProductType.Organics],
-                    sector.SectorPort.BuyProduct[ProductType.Equipment]);
+                byte portClass = _portReportNeedsClassInference
+                    ? DeriveClassIndex(
+                        sector.SectorPort.BuyProduct[ProductType.FuelOre],
+                        sector.SectorPort.BuyProduct[ProductType.Organics],
+                        sector.SectorPort.BuyProduct[ProductType.Equipment])
+                    : sector.SectorPort.ClassIndex;
                 string derivedType = FormatPortType(sector.SectorPort);
 
                 if (_portReportOriginalSnapshot.HasValue)
@@ -4151,14 +4389,15 @@ namespace TWXProxy.Core
                         _portReportSector,
                         _portReportOriginalSnapshot.Value,
                         sector.SectorPort.Name,
-                        derivedClass,
+                        portClass,
                         derivedType,
                         "AutoRecorder.PortReport");
                 }
 
-                sector.SectorPort.ClassIndex = derivedClass;
+                sector.SectorPort.ClassIndex = portClass;
                 sector.SectorPort.Update = DateTime.Now;
                 _inPortReport = false;
+                _portReportNeedsClassInference = false;
                 _portReportOriginalSnapshot = null;
                 GlobalModules.AutoRecorderDebugLog($"[AutoRecorder] Port report complete: sector={_portReportSector} class={sector.SectorPort.ClassIndex}\n");
             }
@@ -4184,6 +4423,11 @@ namespace TWXProxy.Core
             if (buyFuel && buyOrg && buyEquip) return 8; // BBB
             return 0;
         }
+
+        private static bool NeedsInferredPortClass(Port? port)
+            => port == null || port.Dead ||
+               (port.ClassIndex == 0 &&
+                (string.IsNullOrWhiteSpace(port.Name) || string.Equals(port.Name, "???", StringComparison.Ordinal)));
 
         private static void ParseFightersLine(ModDatabase db, int sectorNum, Match m)
         {
@@ -4616,6 +4860,7 @@ namespace TWXProxy.Core
             PortStaticSnapshot? beforePort = GlobalModules.DatabaseCorrectionLoggingEnabled
                 ? CapturePortStaticSnapshot(sector.SectorPort)
                 : null;
+            bool needsClassInference = NeedsInferredPortClass(sector.SectorPort);
             sector.SectorPort ??= new Port();
             sector.SectorPort.Dead = false;
 
@@ -4627,10 +4872,16 @@ namespace TWXProxy.Core
             sector.SectorPort.ProductPercent[ProductType.Equipment] = (byte)pEquip;
             sector.SectorPort.Update = DateTime.Now;
 
-            // Buy/sell detection: detect via token scanning. A CIM report is a
-            // fresh observation, so let it correct stale port class/type while
-            // preserving any known port name. TW can emit buys as either
-            // "- 2270" or "-65530", so consume both marker forms.
+            // A construction site cannot report product; any positive amount proves it is open.
+            if (ore > 0 || org > 0 || equip > 0)
+                sector.SectorPort.BuildTime = 0;
+            else if (pOre == 0 && pOrg == 0 && pEquip == 0 && sector.SectorPort.BuildTime == 0)
+                // CIM has no remaining-days field. Keep construction positive until a sector display supplies it.
+                sector.SectorPort.BuildTime = 1;
+
+            // CIM supplies commodity data, not an authoritative port class.
+            // Infer a class only for a new or previously destroyed port.
+            // TW can emit buys as either "- 2270" or "-65530".
             var origTokens = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
             bool buyFuel = false, buyOrg = false, buyEquip = false;
 
@@ -4641,7 +4892,9 @@ namespace TWXProxy.Core
             ti += 2; // skip amount + percent%
             buyEquip = ConsumePortCimBuyMarker(origTokens, ref ti);
 
-            byte observedClass = DeriveClassIndex(buyFuel, buyOrg, buyEquip);
+            byte observedClass = needsClassInference
+                ? DeriveClassIndex(buyFuel, buyOrg, buyEquip)
+                : sector.SectorPort.ClassIndex;
             string observedType = FormatPortType(buyFuel, buyOrg, buyEquip);
             if (beforePort.HasValue)
             {

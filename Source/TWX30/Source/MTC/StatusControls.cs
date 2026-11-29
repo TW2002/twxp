@@ -1316,7 +1316,7 @@ public partial class MainWindow
         if (!PrepareMtcTabVisualRefresh())
             return;
 
-        ApplyRedAlertPalette(IsLiveMtcTabActive() && _redAlertEnabled);
+        ApplyRedAlertPalette(IsLiveMtcTabActive() && _redAlertEnabled && !_useCommandDeckSkin);
         Background = BgWindow;
         _statusRedAlertFrame.IsVisible = _appPrefs.EnableRedAlertMode && _redAlertEnabled;
         ApplyStatusRedAlertButtonStyle(_statusRedAlertButton, _appPrefs.EnableRedAlertMode && _redAlertEnabled);

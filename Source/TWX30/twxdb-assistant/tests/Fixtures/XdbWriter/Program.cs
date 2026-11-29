@@ -1,7 +1,7 @@
 // Independent BinaryWriter fixtures matching Source/Core/Database.cs serialization.
 using System.Text.Json;
 var output=args[0];Directory.CreateDirectory(output);
-foreach(byte version in Enumerable.Range(10,10).Select(v=>(byte)v))
+foreach(byte version in Enumerable.Range(10,11).Select(v=>(byte)v))
 {
     var far=version>=16?70000:43;
     using(var w=new BinaryWriter(File.Create(Path.Combine(output,$"v{version}.xdb"))))
@@ -34,6 +34,7 @@ foreach(byte version in Enumerable.Range(10,10).Select(v=>(byte)v))
             foreach(var amount in new[]{7654,3000000,4000000,2000000})w.Write(id==22?amount:-1);
             if(version>=18){w.Write(true);w.Write("Citadel");w.Write(8);}
             if(version>=19){w.Write(111);w.Write(222);w.Write(333);}
+            if(version>=20)w.Write(id==22?1414593112947L:-1L);
         }
     }
 }

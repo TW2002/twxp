@@ -13,7 +13,7 @@ TWXDB_RELEASE_SOURCE="${TWXDB_RELEASE_SOURCE:-${BIN_ROOT}/${RID}/twxdb-assistant
 VERSION="${VERSION:-$(date +%Y.%m.%d.%H%M)}"
 DEB_ARCH="${DEB_ARCH:-amd64}"
 RPM_ARCH="${RPM_ARCH:-x86_64}"
-OUTPUT_DIR="${BIN_ROOT}"
+OUTPUT_DIR="${TWX30_PACKAGE_OUTPUT_DIR:-${BIN_ROOT}}"
 
 if [[ "${1:-}" == "--help" ]]; then
   cat <<'EOF'
@@ -28,9 +28,8 @@ The twx30 package installs every component:
   - Tradewars Proxy
   - twxc and twxd
   - bundled Mombot scripts copied into <programdir>/scripts/mombot
-  - TWXDB Assistant copied into <programdir>/tools/twxdb-assistant
+  - TWXDB Assistant copied into <programdir>/bin/twxdb-assistant and <programdir>/models
 
-Set TWXDB_AUTOSTART=1 while installing to enable its user systemd service.
 Auto-start is off by default.
 
 Set MOMBOT_RELEASE_SOURCE to override the Mombot release tree used for the
@@ -166,23 +165,16 @@ stage_scripts() {
 stage_assistant() {
   local root_dir="$1"
 
-  copy_tree_clean "$TWXDB_RELEASE_SOURCE" "${root_dir}/opt/twx30/twxdb-assistant"
-  mkdir -p "${root_dir}/usr/bin" "${root_dir}/usr/lib/systemd/user"
-  ln -s /opt/twx30/twxdb-assistant/twxdb-mcp "${root_dir}/usr/bin/twxdb-mcp"
-  cat >"${root_dir}/usr/lib/systemd/user/twxdb-assistant.service" <<'EOF'
-[Unit]
-Description=TWXDB Assistant MCP server
-After=default.target
-
-[Service]
-Type=simple
-ExecStart=/opt/twx30/twxdb-assistant/twxdb-mcp --http
-Restart=on-failure
-RestartSec=10
-
-[Install]
-WantedBy=default.target
+  local assistant_dir="${root_dir}/opt/twx30/bin/twxdb-assistant"
+  copy_tree_clean "$TWXDB_RELEASE_SOURCE" "$assistant_dir"
+  mv "$assistant_dir/model" "${root_dir}/opt/twx30/models"
+  rm -f "$assistant_dir/manifest.json"
+  mkdir -p "${root_dir}/usr/bin"
+  cat >"${root_dir}/usr/bin/twxdb-mcp" <<'EOF'
+#!/bin/sh
+exec /opt/twx30/bin/twxdb-assistant/twxdb-mcp "$@"
 EOF
+  chmod 755 "${root_dir}/usr/bin/twxdb-mcp"
 }
 
 stage_doc() {
@@ -203,13 +195,13 @@ Bundled Mombot scripts, when this package includes them, are staged in:
   /opt/twx30/scripts/mombot
 
 TWXDB Assistant is staged in:
-  /opt/twx30/twxdb-assistant
+  /opt/twx30/bin/twxdb-assistant and /opt/twx30/models
 
 During package installation, scripts are also copied into:
   <programdir>/scripts/mombot
 
 TWXDB Assistant is also copied into:
-  <programdir>/tools/twxdb-assistant
+  <programdir>/bin/twxdb-assistant and <programdir>/models
 
 The installer resolves <programdir> from TWX30_PROGRAMDIR, then the invoking
 sudo user, then the current login user. If no user home can be resolved, the
@@ -233,6 +225,7 @@ stage_payload() {
       ;;
     mtc)
       stage_mtc "$root_dir"
+      stage_assistant "$root_dir"
       ;;
     twxp)
       stage_twxp "$root_dir"
@@ -338,10 +331,19 @@ if [ -n "$program_dir" ]; then
     cp -R /opt/twx30/scripts/. "$scripts_dir"/
   fi
 
-  if [ -d /opt/twx30/twxdb-assistant ]; then
-    rm -rf "$tools_dir/twxdb-assistant"
-    cp -R /opt/twx30/twxdb-assistant "$tools_dir/twxdb-assistant"
-    ln -sfn ../tools/twxdb-assistant/twxdb-mcp "$bin_dir/twxdb-mcp"
+  if [ -d /opt/twx30/bin/twxdb-assistant ]; then
+    if ! [ "$bin_dir" -ef /opt/twx30/bin ]; then
+      rm -rf "$bin_dir/twxdb-assistant"
+      cp -R /opt/twx30/bin/twxdb-assistant "$bin_dir/twxdb-assistant"
+      mkdir -p "${program_dir%/}/models"
+      install -m 644 /opt/twx30/models/twxdb-assistant-q4_k_m.gguf "${program_dir%/}/models/"
+    fi
+    cat >"$bin_dir/.twxdb-mcp-launcher" <<'LAUNCHER'
+#!/bin/sh
+exec "$(dirname "$0")/twxdb-assistant/twxdb-mcp" "$@"
+LAUNCHER
+    chmod 755 "$bin_dir/.twxdb-mcp-launcher"
+    mv -f "$bin_dir/.twxdb-mcp-launcher" "$bin_dir/twxdb-mcp"
   fi
 
   config_file="${program_dir%/}/config.twx"
@@ -374,11 +376,11 @@ CONFIG
   fi
 fi
 
-if [ "${TWXDB_AUTOSTART:-0}" = "1" ] && [ -n "$user_name" ] && command -v systemctl >/dev/null 2>&1; then
+if [ -d /opt/twx30/bin/twxdb-assistant ] && [ -n "$user_name" ] && command -v systemctl >/dev/null 2>&1; then
   user_uid="$(id -u "$user_name")"
   if command -v runuser >/dev/null 2>&1; then
+    XDG_RUNTIME_DIR="/run/user/$user_uid" runuser -u "$user_name" -- systemctl --user disable --now twxdb-assistant.service >/dev/null 2>&1 || true
     XDG_RUNTIME_DIR="/run/user/$user_uid" runuser -u "$user_name" -- systemctl --user daemon-reload >/dev/null 2>&1 || true
-    XDG_RUNTIME_DIR="/run/user/$user_uid" runuser -u "$user_name" -- systemctl --user enable --now twxdb-assistant.service >/dev/null 2>&1 || true
   fi
 fi
 
@@ -585,6 +587,7 @@ trap 'rm -rf "$work_dir"' EXIT
 fpm_bin="$(find_fpm)"
 
 echo "==> Building Linux packages for ${RID}..."
+mkdir -p "$OUTPUT_DIR"
 rm -f \
   "${OUTPUT_DIR}/twx30-mtc-${RID}.deb" \
   "${OUTPUT_DIR}/twx30-mtc-${RID}.rpm" \

@@ -65,6 +65,9 @@ public partial class MainWindow
 
     private static bool IsNativeMombotShipDestroyedLine(string trimmedLine)
     {
+        if (trimmedLine.StartsWith("You Have Died...", StringComparison.OrdinalIgnoreCase))
+            return true;
+
         if (trimmedLine.StartsWith("You will have to start over from scratch!", StringComparison.OrdinalIgnoreCase))
             return true;
 
@@ -580,7 +583,8 @@ public partial class MainWindow
         if (!ShouldNativeMombotAutoRelog())
             return;
 
-        if (IsNativeMombotRelogScriptLoaded())
+        // The connectivity entry point in mombot.cts owns new-game login and its reconnects.
+        if (IsNativeMombotStartupOwnerScriptLoaded())
             return;
 
         if (IsNativeMombotXenterReconnectInProgress())
@@ -1452,36 +1456,31 @@ public partial class MainWindow
         overlay.SetMacroText(macroText);
     }
 
-    private Task<string?> PlayTemporaryMacroBurstAsync(IReadOnlyList<byte[]> macroChunks, int count)
+    private async Task<string?> PlayTemporaryMacroBurstAsync(IReadOnlyList<byte[]> macroChunks, int count)
     {
         if (macroChunks.Count == 0 || macroChunks.All(chunk => chunk.Length == 0))
-            return Task.FromResult<string?>("Temporary macro is empty.");
+            return "Temporary macro is empty.";
 
         if (!HasActiveMacroConnection())
-            return Task.FromResult<string?>("Temporary macros need an active game connection.");
+            return "Temporary macros need an active game connection.";
 
         Action<byte[]>? send = _terminalInputHandler;
         if (send == null)
-            return Task.FromResult<string?>("Temporary macros need an active game connection.");
+            return "Temporary macros need an active game connection.";
 
         byte[] macroPayload = GetCombinedMacroPayload(macroChunks);
         if (macroPayload.Length == 0)
-            return Task.FromResult<string?>("Temporary macro is empty.");
-
-        if (!TryBuildRepeatedMacroPayload(macroPayload, count, out byte[] burstPayload, out string? burstError))
-            return Task.FromResult<string?>(burstError ?? "Temporary macro burst is invalid.");
+            return "Temporary macro is empty.";
 
         _suppressTemporaryMacroRecording = true;
         try
         {
-            send(burstPayload);
+            return await MacroBurstSender.SendAsync(macroPayload, count, send, HasActiveMacroConnection);
         }
         finally
         {
             _suppressTemporaryMacroRecording = false;
         }
-
-        return Task.FromResult<string?>(null);
     }
 
     private string GetTemporaryMacroText()
@@ -1774,11 +1773,7 @@ public partial class MainWindow
         if (payload.Length == 0)
             return null;
 
-        if (!TryBuildRepeatedMacroPayload(payload, count, out byte[] burstPayload, out string? burstError))
-            return burstError ?? "Macro burst is invalid.";
-
-        send(burstPayload);
-        return null;
+        return await MacroBurstSender.SendAsync(payload, count, send, HasActiveMacroConnection);
     }
 
     private async Task<string?> PlayConfiguredCommandMacroAsync(string commandText, int count)
@@ -1848,38 +1843,6 @@ public partial class MainWindow
         }
 
         return payload;
-    }
-
-    private static bool TryBuildRepeatedMacroPayload(byte[] payload, int count, out byte[] burstPayload, out string? error)
-    {
-        burstPayload = [];
-        error = null;
-
-        if (payload.Length == 0 || count <= 0)
-            return true;
-
-        long totalLength = (long)payload.Length * count;
-        if (totalLength > int.MaxValue)
-        {
-            error = "Macro burst is too large to send in one pass.";
-            return false;
-        }
-
-        if (count == 1)
-        {
-            burstPayload = payload;
-            return true;
-        }
-
-        burstPayload = new byte[(int)totalLength];
-        int offset = 0;
-        for (int i = 0; i < count; i++)
-        {
-            Buffer.BlockCopy(payload, 0, burstPayload, offset, payload.Length);
-            offset += payload.Length;
-        }
-
-        return true;
     }
 
     private bool TryHandleMombotPromptInput(byte[] bytes)
@@ -2425,7 +2388,7 @@ public partial class MainWindow
         _parser.Feed("\r\n");
 
         RecordMombotInteractiveCommandInGameLog(command);
-        ExecuteMombotLocalInput(command);
+        _ = ExecuteMombotLocalInputAsync(command);
     }
 
     private void RecordMombotInteractiveCommandInGameLog(string command)
@@ -2615,10 +2578,6 @@ public partial class MainWindow
             _mombotInteractivePromptTerminalDeafActive = true;
         }
 
-        _terminalLivePaused = true;
-        if (owner is not null)
-            owner.TerminalLivePaused = true;
-
         ClearPausedTerminalChunks(owner);
         ClearPendingSessionLogChunks(owner);
 
@@ -2635,10 +2594,6 @@ public partial class MainWindow
 
         var owner = ResolveCurrentMtcTabContext();
         bool keepDeaf = _mombotInteractivePromptTerminalDeafRestore;
-
-        _terminalLivePaused = keepDeaf;
-        if (owner is not null)
-            owner.TerminalLivePaused = keepDeaf;
 
         if (_gameInstance != null)
         {
@@ -5238,7 +5193,7 @@ public partial class MainWindow
         FocusActiveTerminal();
     }
 
-    private void ExecuteMombotLocalInput(string input)
+    private Task ExecuteMombotLocalInputAsync(string input)
     {
         RecordMombotCommandHistory(input);
         string command = (input ?? string.Empty).Trim();
@@ -5256,28 +5211,52 @@ public partial class MainWindow
                 $"[MTC.NativeBotStart] queued user command='{command}' until refresh releases the server session\n");
             Core.GlobalModules.FlushDebugLog();
             PublishMombotLocalMessage($"mombot: startup refresh is still running; queued '{command}'.");
-            return;
+            return Task.CompletedTask;
         }
 
-        DispatchMombotLocalInput(command);
+        return DispatchMombotLocalInputAsync(command);
     }
 
-    private void DispatchMombotLocalInput(string input)
+    private Task DispatchMombotLocalInputAsync(string input) => DispatchMombotLocalInputWithResultsAsync(input);
+
+    private Task<IReadOnlyList<MTC.mombot.mombotDispatchResult>> DispatchMombotLocalInputWithResultsAsync(string input, Func<bool>? canDispatch = null)
     {
         EnsureEmbeddedMombotClientAudible();
+        MtcTabPrototype? tab = ResolveCurrentMtcTabContext();
+        if (tab == null)
+            return Task.FromResult<IReadOnlyList<MTC.mombot.mombotDispatchResult>>([]);
 
-        try
+        Task previous = tab.MombotLocalDispatchTail;
+        var current = Task.Run<IReadOnlyList<MTC.mombot.mombotDispatchResult>>(async () =>
         {
-            _mombot.TryExecuteLocalInput(input, out _);
-        }
-        catch (Exception ex)
-        {
-            Core.GlobalModules.DebugLog($"[MTC.Mombot] Local command failed for '{input}': {ex}\n");
-            Core.GlobalModules.FlushDebugLog();
-            PublishMombotLocalMessage($"mombot: command failed: {ex.Message}");
-        }
+            await previous.ConfigureAwait(false);
+            if (Volatile.Read(ref tab.Closed) != 0 || canDispatch?.Invoke() == false)
+                return [];
 
-        ApplyMombotExecutionRefresh();
+            using (Core.GlobalModules.UseRuntimeContext(tab.RuntimeContext))
+            {
+                try
+                {
+                    tab.Mombot.TryExecuteLocalInput(input, out var results);
+                    return results;
+                }
+                catch (Exception ex)
+                {
+                    Core.GlobalModules.DebugLog($"[MTC.Mombot] Local command failed for '{input}': {ex}\n");
+                    Core.GlobalModules.FlushDebugLog();
+                    PostToMtcTabSession(tab, () => PublishMombotLocalMessage($"mombot: command failed: {ex.Message}"));
+                    return [new(false, MTC.mombot.mombotDispatchKind.Invalid, input, ex.Message)];
+                }
+                finally
+                {
+                    if (Volatile.Read(ref tab.Closed) == 0)
+                        PostToMtcTabSession(tab, ApplyMombotExecutionRefresh);
+                }
+            }
+        });
+
+        tab.MombotLocalDispatchTail = current;
+        return current;
     }
 
     private void TryDispatchPendingNativeMombotCommand()
@@ -5301,7 +5280,7 @@ public partial class MainWindow
             $"[MTC.NativeBotStart] dispatching queued user command='{command}' after refresh completed\n");
         Core.GlobalModules.FlushDebugLog();
         PublishMombotLocalMessage($"mombot: startup refresh complete; running queued command '{command}'.");
-        DispatchMombotLocalInput(command);
+        _ = DispatchMombotLocalInputAsync(command);
     }
 
     private void RecordMombotCommandHistory(string input)
@@ -5391,7 +5370,7 @@ public partial class MainWindow
         if (string.Equals(input.Trim(), "refresh", StringComparison.OrdinalIgnoreCase))
             _mombotStartupDataGatherPending = false;
 
-        ExecuteMombotLocalInput(input);
+        await ExecuteMombotLocalInputAsync(input);
     }
 
     private Task ShowMombotCommandPromptAsync(string initialValue = "")

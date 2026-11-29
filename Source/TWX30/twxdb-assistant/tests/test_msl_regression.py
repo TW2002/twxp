@@ -63,16 +63,20 @@ class MslRegressionTests(unittest.TestCase):
         self.assertEqual(result['game'], self.game)
 
     def test_invalid_plan_has_diagnostics_and_never_executes(self):
-        stream = io.BytesIO(json.dumps({'choices': [{'message': {'content': 'bad plan'}}]}).encode())
-        with patch.object(mcp_server.PLANNER, '_get_endpoint', return_value='http://fixture'), \
-             patch('urllib.request.urlopen', return_value=stream), \
-             patch.object(mcp_server, 'execute_plan') as execute:
-            result = mcp_server.call_tool('query_twxdb', {'game': self.game, 'question': 'Explain the docking accident.'})
-            self.assertTrue(result['isError'])
-            details = json.loads(result['content'][0]['text'])['planner_diagnostics']
-            self.assertEqual(details['generated_plan'], 'bad plan')
-            self.assertFalse(details['query_executed'])
-            execute.assert_not_called()
+        for reply in ('bad plan', '{"op":"query","entity":"ports","select":["opsec"]}'):
+            with self.subTest(reply=reply):
+                stream = io.BytesIO(json.dumps({'choices': [{'message': {'content': reply}}]}).encode())
+                with patch.object(mcp_server.PLANNER, '_get_endpoint', return_value='http://fixture'), \
+                     patch('urllib.request.urlopen', return_value=stream), \
+                     patch.object(mcp_server, 'execute_plan') as execute:
+                    result = mcp_server.call_tool('query_twxdb', {'game': self.game, 'question': 'Compare saved markets.'})
+                    self.assertTrue(result['isError'])
+                    payload = json.loads(result['content'][0]['text'])
+                    self.assertNotIn('opsec', payload['error'])
+                    details = payload['planner_diagnostics']
+                    self.assertEqual(details['generated_plan'], reply)
+                    self.assertFalse(details['query_executed'])
+                    execute.assert_not_called()
 
 
 if __name__ == '__main__':

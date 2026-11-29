@@ -5,18 +5,22 @@ import argparse
 import json
 import os
 import re
+import signal
 import sys
 import threading
+import time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from .executor import GAMES_DIR, PlanError, execute_plan, describe_schema
 from .planner import local_server, request_plan
-from .paths import resolve_list_dir, resolve_llama_server, resolve_model, resolve_program_dir
+from .query_plans import deterministic_plan
+from .replies import format_answer
+from .paths import resolve_compute_mode, resolve_gpu_llama_server, resolve_list_dir, resolve_llama_server, resolve_model, resolve_program_dir
 
 
-SERVER_INFO = {"name": "twxdb-assistant", "version": "1.2.0"}
+SERVER_INFO = {"name": "twxdb-assistant", "version": "1.2.10"}
 OUTPUT_DIRECTIVE = re.compile(
     r"(?:[,;.]?\s+(?:and\s+)?)?"
     r"(?:(?:save|write|export|store|put)(?:\s+the)?(?:\s+(?:output|results?|data|list))?"
@@ -35,7 +39,8 @@ class PlannerBackend:
         self.model = resolve_model()
         self._local_context: Any = None
         self._endpoint: str | None = None
-        self._lock = threading.Lock()
+        self._compute: str | None = None
+        self._lock = threading.RLock()
 
     def _get_endpoint(self) -> str:
         if self.server_url:
@@ -43,22 +48,27 @@ class PlannerBackend:
             if not endpoint.endswith("/v1/chat/completions"):
                 endpoint += "/v1/chat/completions"
             return endpoint
-        if self._endpoint is None:
-            with self._lock:
-                if self._endpoint is None:
-                    if not self.model.is_file():
-                        raise PlanError(f"Planner model not found: {self.model}")
-                    self._local_context = local_server(self.model, resolve_llama_server())
-                    self._endpoint = self._local_context.__enter__()
-        return self._endpoint
+        with self._lock:
+            compute = resolve_compute_mode()
+            if self._endpoint is not None and self._compute != compute:
+                self.close()
+            if self._endpoint is None:
+                if not self.model.is_file():
+                    raise PlanError(f"Planner model not found: {self.model}")
+                local = local_server(self.model, resolve_llama_server(), compute=compute,
+                                     gpu_executable=resolve_gpu_llama_server() if compute == "auto" else None)
+                self._endpoint = local.__enter__()
+                self._local_context = local
+                self._compute = compute
+            return self._endpoint
 
     def plan(self, game: str, question: str) -> dict[str, Any]:
-        return request_plan(
-            self._get_endpoint(),
-            game,
-            question,
-            model_name=self.server_model,
-        )
+        known = deterministic_plan(game, question)
+        if known is not None:
+            return known
+        # Keep the existing model alive through an in-flight inference if settings change.
+        with self._lock:
+            return request_plan(self._get_endpoint(), game, question, model_name=self.server_model)
 
     def close(self) -> None:
         with self._lock:
@@ -66,6 +76,7 @@ class PlannerBackend:
                 self._local_context.__exit__(None, None, None)
                 self._local_context = None
                 self._endpoint = None
+                self._compute = None
 
 
 PLANNER = PlannerBackend()
@@ -111,6 +122,8 @@ TOOLS = [
                         "'save the output to mygrid.list'."
                     ),
                 },
+                "trader_name": {"type": "string", "description": "Current trader from the selected game for ownership queries."},
+                "corp": {"type": "integer", "minimum": 0, "description": "Current corporation number for ownership queries, or zero if unknown."},
                 "output_file": {
                     "type": "string",
                     "description": (
@@ -175,7 +188,7 @@ for tool in TOOLS:
             "field":{"type":"string"}, "direction":{"type":"string","enum":["asc","desc"]}},
             "required":["field"], "additionalProperties":False}
     elif tool["name"] == "query_twxdb":
-        tool["description"] += " Natural-language questions are interpreted by the built-in small language model, then schema/intent validated. Use this when you want language interpretation; query_twxdb_records directly executes structured queries without inference."
+        tool["description"] += " The service validates recognized requests directly and uses a small language model for other database questions."
     elif tool["name"] == "describe_twxdb_schema":
         tool["inputSchema"]["properties"]["entity"]["enum"] = list(ROOTS)
 
@@ -185,7 +198,7 @@ def _text_result(value: Any, *, is_error: bool = False) -> dict[str, Any]:
         answer=value['answer']
         if answer.get('op')=='unsupported':
             is_error=True;value={'error':answer.get('reason','This question is unsupported; no answer was obtained.')}
-        elif isinstance(answer.get('result'),list):
+        elif 'answer_text' not in value and isinstance(answer.get('result'),list):
             rows=answer['result'];total=answer.get('total_count',len(rows))
             if len(rows)==1 and len(rows[0])<=8 and all(not isinstance(v,(dict,list)) for v in rows[0].values()):
                 labels={'equ':'equipment','fuel':'fuel ore','org':'organics','id':'planet ID' if answer.get('entity')=='planets' else 'id'}
@@ -200,7 +213,7 @@ def _text_result(value: Any, *, is_error: bool = False) -> dict[str, Any]:
         "content": [{"type": "text", "text": text}],
         "isError": is_error,
     }
-    if not is_error and isinstance(value, dict):
+    if isinstance(value, dict):
         result["structuredContent"] = value
     return result
 
@@ -280,7 +293,7 @@ def _write_output_list(name: str, answer: dict[str, Any]) -> dict[str, Any]:
     return {"path": str(destination), "count": len(values), "format": "sector-list"}
 
 
-def call_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
+def call_tool(name: str, arguments: dict[str, Any] | None, *, recognized_only: bool = False) -> dict[str, Any]:
     arguments = arguments or {}
     try:
         if name == "describe_twxdb_schema":return _text_result(describe_schema(arguments.get("game",""),arguments.get("entity")))
@@ -302,11 +315,28 @@ def call_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
             if not isinstance(question, str) or not question.strip():
                 raise PlanError("query_twxdb requires a question")
             planner_question, output_file = _split_output_directive(question.strip(), arguments.get("output_file"))
-            plan = PLANNER.plan(game.strip(), planner_question)
-            answer = execute_plan(plan, unbounded=output_file is not None)
+            if recognized_only:
+                # A speculative query has no permission to write lists or invoke a model.
+                if output_file is not None:
+                    return _text_result({'handled': False})
+                try:
+                    plan = deterministic_plan(game.strip(), planner_question)
+                except PlanError:
+                    plan = None
+                if plan is None:
+                    return _text_result({'handled': False})
+            else:
+                plan = PLANNER.plan(game.strip(), planner_question)
+            trader_name = arguments.get("trader_name", "")
+            corp = arguments.get("corp", 0)
+            if not isinstance(trader_name, str) or type(corp) is not int or corp < 0:
+                raise PlanError("Expected a trader name and nonnegative corporation number for ownership context.")
+            answer = execute_plan(plan, unbounded=output_file is not None, trader_name=trader_name, corp=corp)
             value = {"plan": plan, "answer": answer}
             if output_file is not None:
                 value["saved_file"] = _write_output_list(output_file, answer)
+            value["answer_text"] = format_answer(plan, answer, value.get("saved_file"))
+            value["answer_format"] = "display"
             return _text_result(value)
         raise PlanError(f"Unknown tool: {name}")
     except (OSError, PlanError, ValueError, EOFError, TypeError, KeyError) as exc:
@@ -336,6 +366,8 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
     elif method == "tools/call":
         params = message.get("params", {})
         result = call_tool(str(params.get("name", "")), params.get("arguments"))
+    elif method == "twxdb/tryQuery":
+        result = call_tool("query_twxdb", message.get("params"), recognized_only=True)
     else:
         return {
             "jsonrpc": "2.0",
@@ -360,6 +392,52 @@ def run_stdio() -> int:
     return 0
 
 
+class IdleMcpServer(ThreadingHTTPServer):
+    daemon_threads = False
+    timeout = 0.25
+
+    def __init__(self, address: tuple[str, int], idle_seconds: float) -> None:
+        super().__init__(address, McpHttpHandler)
+        self.idle_seconds = idle_seconds
+        self.last_request = time.monotonic()
+        self.active_connections = 0
+        self.activity = threading.Condition()
+
+    def process_request(self, request, client_address) -> None:
+        request.settimeout(10)
+        with self.activity:
+            self.active_connections += 1
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            with self.activity:
+                self.active_connections -= 1
+                self.activity.notify_all()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self.activity:
+                self.active_connections -= 1
+                self.activity.notify_all()
+
+    def record_request(self) -> None:
+        with self.activity:
+            self.last_request = time.monotonic()
+            self.activity.notify_all()
+
+    def run_until_idle(self) -> None:
+        while True:
+            with self.activity:
+                while time.monotonic() - self.last_request >= self.idle_seconds:
+                    if not self.active_connections:
+                        return
+                    self.activity.wait()
+            self.handle_request()
+
+
 class McpHttpHandler(BaseHTTPRequestHandler):
     server_version = "TWXDB-Assistant/1.0"
 
@@ -380,7 +458,21 @@ class McpHttpHandler(BaseHTTPRequestHandler):
             message = json.loads(self.rfile.read(length))
             if not isinstance(message, dict):
                 raise ValueError("MCP message must be a JSON object")
-            response = handle_message(message)
+            method = message.get("method")
+            params = message.get("params")
+            uses_model = method in ("twxdb/warmup", "twxdb/tryQuery") or (
+                method == "tools/call" and isinstance(params, dict) and params.get("name") == "query_twxdb"
+            )
+            try:
+                if uses_model:
+                    PLANNER._get_endpoint()
+                if method == "twxdb/warmup":
+                    response = {"jsonrpc": "2.0", "id": message.get("id"), "result": {"ready": True}}
+                else:
+                    response = handle_message(message)
+            except (OSError, PlanError) as exc:
+                response = {"jsonrpc": "2.0", "id": message.get("id"),
+                            "result": _text_result({"error": str(exc)}, is_error=True)}
             if response is None:
                 self.send_response(202)
                 self.send_header("Content-Length", "0")
@@ -392,6 +484,8 @@ class McpHttpHandler(BaseHTTPRequestHandler):
                 400,
                 {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}},
             )
+        finally:
+            self.server.record_request()
 
     def _json_response(self, status: int, value: Any) -> None:
         payload = json.dumps(value, separators=(",", ":")).encode("utf-8")
@@ -406,17 +500,18 @@ class McpHttpHandler(BaseHTTPRequestHandler):
         print(f"twxdb-assistant HTTP: {format % args}", file=sys.stderr, flush=True)
 
 
-def run_http(host: str, port: int) -> int:
+def run_http(host: str, port: int, idle_seconds: float = 300) -> int:
     if host not in {"127.0.0.1", "localhost"}:
         raise PlanError("TWXDB Assistant HTTP transport may only bind to localhost")
-    server = ThreadingHTTPServer((host, port), McpHttpHandler)
+    server = IdleMcpServer((host, port), idle_seconds)
     print(f"TWXDB Assistant MCP listening on http://{host}:{port}/mcp", file=sys.stderr, flush=True)
     try:
-        server.serve_forever()
+        server.run_until_idle()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        PLANNER.close()
     return 0
 
 
@@ -426,15 +521,22 @@ def main() -> int:
     parser.add_argument("--host", default=os.environ.get("TWXDB_MCP_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("TWXDB_MCP_PORT", "8765")))
     parser.add_argument("--log-file", default=os.environ.get("TWXDB_MCP_LOG"))
+    parser.add_argument("--idle-seconds", type=float, default=300)
     args = parser.parse_args()
+    if not 0 < args.idle_seconds < float("inf"):
+        parser.error("--idle-seconds must be positive and finite")
     if args.http:
+        def stop_http(_signal, _frame):
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, stop_http)
         log_path = Path(args.log_file).expanduser() if args.log_file else resolve_program_dir() / "logs" / "twxdb-assistant.log"
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             sys.stderr = log_path.open("a", encoding="utf-8", buffering=1)
         except OSError as exc:
             print(f"TWXDB Assistant could not open log {log_path}: {exc}", file=sys.stderr, flush=True)
-        return run_http(args.host, args.port)
+        return run_http(args.host, args.port, args.idle_seconds)
     return run_stdio()
 
 

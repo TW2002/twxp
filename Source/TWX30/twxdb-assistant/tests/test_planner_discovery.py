@@ -33,6 +33,34 @@ class PlannerDiscoveryTests(unittest.TestCase):
         self.assertEqual(result.pop('_planner')['source'],'slm');self.assertEqual(result,plan)
     def test_unrecognized_question_does_not_get_a_guessed_fallback(self):
         with self.assertRaises(planner.PlanError):self.request('Explain the docking accident.', 'not json')
+    def test_fallback_enforces_entity_fields_in_every_field_position(self):
+        base = {'game': 'fixture', 'op': 'query', 'entity': 'ports'}
+        for mutation in (
+            {'select': ['opsec']},
+            {'where': [{'field': 'opsec', 'value': 1}]},
+            {'sort': [{'field': 'opsec', 'direction': 'desc'}]},
+            {'aggregate_field': 'opsec'},
+            {'group_by': 'density'},
+            {'neighbor': {'direction': 'in', 'where': [{'field': 'opsec'}]}},
+            {'aggregate': 'max'},
+        ):
+            with self.subTest(mutation=mutation):
+                with self.assertRaisesRegex(planner.PlanError, 'supported database query'):
+                    self.request('Compare the records for a market.', json.dumps({**base, **mutation}))
+
+    def test_fallback_sends_entity_specific_schema_to_provider(self):
+        plan = {'op': 'query', 'entity': 'ports', 'select': ['amount.equ']}
+        stream = io.BytesIO(json.dumps({'choices': [{'message': {'content': json.dumps(plan)}}]}).encode())
+        with patch('urllib.request.urlopen', return_value=stream) as http:
+            result = planner.request_plan('http://fixture', 'fixture', 'Compare saved markets.')
+        self.assertEqual(result['select'], ['amount.equ'])
+        schema = json.loads(http.call_args.args[0].data)['response_format']['json_schema']['schema']
+        ports = next(branch['properties'] for branch in schema['anyOf']
+                     if branch['properties'].get('entity') == {'enum': ['ports']})
+        columns = ports['select']['items']['enum']
+        self.assertIn('amount.equ', columns)
+        self.assertNotIn('density', columns)
+        self.assertNotIn('opsec', columns)
     def test_every_static_field_is_advertised_without_reading_a_game_or_starting_model(self):
         with patch.object(mcp_server.PLANNER,'_get_endpoint',side_effect=AssertionError('discovery must not load model')), patch('twxdb_assistant.mcp_server.describe_schema',side_effect=AssertionError('discovery must not read game')):
             result=mcp_server.handle_message({'id':1,'method':'tools/list'})['result']['tools']

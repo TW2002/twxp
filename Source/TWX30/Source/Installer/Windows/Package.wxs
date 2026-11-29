@@ -35,15 +35,15 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="TWXSTARTMENUDIR" Name="TWX Proxy" />
     </StandardDirectory>
-    <StandardDirectory Id="CommonStartupFolder" />
 
     <StandardDirectory Id="TARGETDIR">
       <Directory Id="PROGRAMROOTDIR" Name="twxproxy" ComponentGuidGenerationSeed="{A5A0D0D8-486C-43C2-9803-B07D8D34744C}">
-        <Directory Id="BINDIR" Name="bin" />
-        <Directory Id="SCRIPTSDIR" Name="scripts" />
-        <Directory Id="TOOLSDIR" Name="tools">
+        <Directory Id="BINDIR" Name="bin">
           <Directory Id="TWXDBASSISTANTDIR" Name="twxdb-assistant" />
         </Directory>
+        <Directory Id="MODELSDIR" Name="models" />
+        <Directory Id="SCRIPTSDIR" Name="scripts" />
+        <Directory Id="TOOLSDIR" Name="tools" />
         <Directory Id="DATADIR" Name="data" />
         <Directory Id="LOGSDIR" Name="logs" />
         <Directory Id="MODULESDIR" Name="modules" />
@@ -223,26 +223,8 @@
     </ComponentGroup>
 
     <ComponentGroup Id="TwxdbAssistantPayload">
-      <Files Directory="TWXDBASSISTANTDIR" Include="$(var.PayloadRoot)\ProgramDir\tools\twxdb-assistant\**" />
-    </ComponentGroup>
-
-    <ComponentGroup Id="TwxdbAssistantAutoStartPayload">
-      <Component Directory="TWXDBASSISTANTDIR" Guid="*">
-        <Shortcut Id="TwxdbAssistantStartupShortcut"
-                  Directory="CommonStartupFolder"
-                  Name="TWXDB Assistant MCP Server"
-                  Description="Start the local TWXDB Assistant MCP server"
-                  Target="[SystemFolder]wscript.exe"
-                  Arguments="&quot;[TWXDBASSISTANTDIR]twxdb-mcp-http.vbs&quot;"
-                  WorkingDirectory="TWXDBASSISTANTDIR"
-                  Advertise="no" />
-        <RegistryValue Root="HKLM"
-                       Key="Software\TWXProxy\TWX30"
-                       Name="TwxdbAssistantAutoStart"
-                       Type="integer"
-                       Value="1"
-                       KeyPath="yes" />
-      </Component>
+      <Files Directory="TWXDBASSISTANTDIR" Include="$(var.PayloadRoot)\ProgramDir\bin\twxdb-assistant\**" />
+      <Files Directory="MODELSDIR" Include="$(var.PayloadRoot)\ProgramDir\models\twxdb-assistant-q4_k_m.gguf" />
     </ComponentGroup>
 
     <Feature Id="Complete"
@@ -257,6 +239,7 @@
                Description="Avalonia-based terminal client for TradeWars 2002."
                Level="1">
         <ComponentGroupRef Id="MtcPayload" />
+        <ComponentGroupRef Id="TwxdbAssistantPayload" />
       </Feature>
 
       <Feature Id="FeatureTWXP"
@@ -280,19 +263,6 @@
         <ComponentGroupRef Id="ScriptsPayload" />
       </Feature>
 
-      <Feature Id="FeatureTwxdbAssistant"
-               Title="TWXDB Assistant"
-               Description="Local MCP server, query planner model, and private runtimes for TWX30 database questions."
-               Level="1">
-        <ComponentGroupRef Id="TwxdbAssistantPayload" />
-
-        <Feature Id="FeatureTwxdbAssistantAutoStart"
-                 Title="Start TWXDB Assistant at Login"
-                 Description="Start the localhost MCP server automatically when Windows starts."
-                 Level="2">
-          <ComponentGroupRef Id="TwxdbAssistantAutoStartPayload" />
-        </Feature>
-      </Feature>
     </Feature>
   </Package>
 </Wix>

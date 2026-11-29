@@ -519,7 +519,7 @@ public class TerminalBuffer
     /// Resize the terminal grid, preserving as much existing content as fits.
     /// Scroll region is reset to the full new height.
     /// </summary>
-    public void Resize(int columns, int rows)
+    public void Resize(int columns, int rows, bool preserveScrollbackOnHeightResize = false)
     {
         if (columns == Columns && rows == Rows) return;
         columns = Math.Max(10, columns);
@@ -528,7 +528,10 @@ public class TerminalBuffer
         bool shrinking = columns < Columns || rows < Rows;
         bool growing = columns > Columns || rows > Rows;
 
-        if (shrinking && _resizeBackupCells == null)
+        bool archiveDisplaced = preserveScrollbackOnHeightResize && columns == Columns && rows < Rows;
+        if (archiveDisplaced)
+            ClearResizeBackup();
+        else if (shrinking && _resizeBackupCells == null)
             SaveResizeBackup();
 
         TerminalCell[,] sourceCells = _cells;
@@ -568,6 +571,17 @@ public class TerminalBuffer
         {
             int maxStart = sourceRows - rows;
             sourceRowStart = Math.Clamp(sourceCursorRow - rows + 1, 0, maxStart);
+        }
+
+        if (archiveDisplaced && ScrollbackLines > 0)
+        {
+            for (int r = 0; r < sourceRowStart; r++)
+            {
+                var saved = new TerminalCell[sourceColumns];
+                for (int c = 0; c < sourceColumns; c++)
+                    saved[c] = sourceCells[r, c];
+                AddScrollbackLine(saved, sourceSoftWrappedRows[r]);
+            }
         }
 
         int copyRows = Math.Min(rows, sourceRows - sourceRowStart);

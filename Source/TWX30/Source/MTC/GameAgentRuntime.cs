@@ -20,7 +20,8 @@ internal enum GameAgentEventKind
     Disconnected,
     CurrentSectorChanged,
     ShipStatus,
-    System
+    System,
+    ScriptStopped
 }
 
 internal sealed class GameAgentEvent
@@ -45,6 +46,7 @@ internal sealed class GameAgentContextSnapshot
     public string TraderName { get; init; } = string.Empty;
     public int Corp { get; init; }
     public int CurrentSector { get; init; }
+    public int SectorLimit { get; init; }
     public long Credits { get; init; }
     public int Turns { get; init; }
     public int FuelOre { get; init; }
@@ -174,6 +176,7 @@ internal sealed class GameAgentRuntime : IDisposable
     private Task? _writerTask;
     private StreamWriter? _writer;
     private bool _disposed;
+    private GameAgentEvent? _lastServerEvent;
 
     public string EventLogPath
     {
@@ -204,6 +207,8 @@ internal sealed class GameAgentRuntime : IDisposable
                 return;
 
             _gameName = normalized;
+            _recentEvents.Clear();
+            _lastServerEvent = null;
             CloseWriterUnderLock();
             _eventLogPath = string.Empty;
         }
@@ -228,20 +233,37 @@ internal sealed class GameAgentRuntime : IDisposable
         StopWriter();
     }
 
-    public void Record(GameAgentEvent evt)
+    public void Record(GameAgentEvent evt, bool allowInMemoryOnly = false)
     {
         GameAgentEvent normalized = NormalizeEvent(evt);
         bool queued;
         lock (_sync)
         {
-            if (_disposed || _writeQueue == null)
+            if (_disposed || (_writeQueue == null && !allowInMemoryOnly))
                 return;
+
+            if (normalized.Kind is GameAgentEventKind.ServerLine or GameAgentEventKind.ServerPrompt)
+            {
+                if (_lastServerEvent is { } last &&
+                    last.Kind == normalized.Kind &&
+                    last.CurrentSector == normalized.CurrentSector &&
+                    last.PlainText == normalized.PlainText &&
+                    (normalized.Timestamp - last.Timestamp).TotalMilliseconds < 1000)
+                {
+                    return;
+                }
+                _lastServerEvent = normalized;
+            }
+            else if (normalized.Kind is GameAgentEventKind.ClientInput or GameAgentEventKind.Connected or GameAgentEventKind.Disconnected)
+            {
+                _lastServerEvent = null;
+            }
 
             _recentEvents.Enqueue(normalized);
             while (_recentEvents.Count > MaxRecentEvents)
                 _recentEvents.Dequeue();
 
-            queued = _writeQueue.TryAdd(normalized);
+            queued = _writeQueue?.TryAdd(normalized) ?? true;
         }
 
         if (!queued)
@@ -280,11 +302,15 @@ internal sealed class GameAgentRuntime : IDisposable
         GameAgentBotSnapshot? bot = null,
         IReadOnlyList<string>? onlinePlayers = null,
         IReadOnlyList<Core.RunningScriptInfo>? runningScripts = null,
-        int recentEventCount = 80)
+        int recentEventCount = 80,
+        string? gameName = null)
     {
-        string gameName = NormalizeGameName(state.GameName);
-        if (string.Equals(gameName, "game", StringComparison.OrdinalIgnoreCase))
-            gameName = _gameName;
+        if (gameName == null)
+        {
+            gameName = NormalizeGameName(state.GameName);
+            if (string.Equals(gameName, "game", StringComparison.OrdinalIgnoreCase))
+                gameName = _gameName;
+        }
 
         string prompt = ResolvePromptSurface();
         IReadOnlyList<GameAgentEvent> recentEvents = GetRecentEvents(recentEventCount);
@@ -300,6 +326,7 @@ internal sealed class GameAgentRuntime : IDisposable
             TraderName = state.TraderName,
             Corp = state.Corp,
             CurrentSector = state.Sector,
+            SectorLimit = database?.SectorCount is > 0 and < int.MaxValue ? database.SectorCount : 0,
             Credits = state.Credits,
             Turns = state.Turns,
             FuelOre = state.FuelOre,

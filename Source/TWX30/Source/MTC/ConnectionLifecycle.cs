@@ -155,6 +155,7 @@ public partial class MainWindow
 
         // Open / create the session database using sectors from the game config.
         OpenSessionDatabase(gameName, gameConfig.Sectors, useSharedProxyDatabase: true);
+        if (_sessionDb == null || _gameFileLock == null) return; // Never start a proxy after a failed database open.
 
         // Resolve the effective script directory from the MTC-wide preference first,
         // then fall back to older per-game state only when no app-level setting exists.
@@ -482,9 +483,8 @@ public partial class MainWindow
                     bool terminalDeaf = IsEmbeddedTerminalClientDeaf(owningTab);
 
                     byte[] artifactFilteredChunk = FilterTerminalDisplayArtifacts(owningTab, chunk);
-                    byte[] displayChunk = artifactFilteredChunk;
-                    if (displayChunk.Length > 0)
-                        EnqueueDisplayChunk(owningTab, displayChunk, force: terminalDeaf);
+                    if (artifactFilteredChunk.Length > 0)
+                        EnqueueDisplayChunk(owningTab, artifactFilteredChunk);
                     if (!terminalDeaf && artifactFilteredChunk.Length > 0)
                         QueueSessionLogChunk(owningTab, artifactFilteredChunk);
                 }
@@ -577,7 +577,6 @@ public partial class MainWindow
 
             if (!string.IsNullOrWhiteSpace(strippedLine))
             {
-                ObserveGameAgentServerLine(strippedLine, ansiLine, isPrompt);
                 ObserveComputerShipTypeLine(strippedLine);
                 ObserveOnlinePlayersLine(strippedLine);
                 if (!HandlePotentialCommLine(ansiLine))
@@ -702,9 +701,9 @@ public partial class MainWindow
                                 string strippedRemainder = Core.AnsiCodes.NormalizeTerminalText(scriptRemainder);
                                 ObserveOpenTwMapSyncLine(owningTab, strippedRemainder);
                                 Core.GlobalModules.GlobalAutoRecorder.ProcessPrompt(strippedRemainder, remainderAnsi);
-                                if (allowUiObservers)
-                                    ObserveGameAgentServerLine(strippedRemainder, remainderAnsi, isPrompt: true);
-                                else
+                                ObserveGameAgentServerLine(owningTab ?? ResolveCurrentMtcTabContext(),
+                                    strippedRemainder, remainderAnsi, isPrompt: true);
+                                if (!allowUiObservers)
                                     QueueEmbeddedUiObserverLine(strippedRemainder, remainderAnsi, isPrompt: true);
                                 if (Core.GlobalModules.GlobalAutoRecorder.CurrentSector > 0)
                                     Core.ScriptRef.SetCurrentSector(runtimeContext, Core.GlobalModules.GlobalAutoRecorder.CurrentSector);
@@ -752,6 +751,7 @@ public partial class MainWindow
                     string lineRaw = bufferedAnsi[lastAnsiProcessedPos..(ansiCrPos + 1)];
                     string lineForScript = NormalizeLegacyInterrogLineForScripts(buffered[lastProcessedPos..crPos]);
                     string lineStripped = Core.AnsiCodes.NormalizeTerminalText(lineForScript);
+                    owningTab?.GameTimeZone.Observe(lineStripped);
                     ObserveOpenTwMapSyncLine(owningTab, lineStripped);
                     lastDispatchedPartialLine = string.Empty;
                     lastDispatchedPartialAnsiLine = string.Empty;
@@ -760,9 +760,9 @@ public partial class MainWindow
                     {
                         gi.FeedShipStatusLine(lineStripped);
                         Core.GlobalModules.GlobalAutoRecorder.RecordLine(lineStripped, lineRaw);
-                        if (allowUiObservers)
-                            ObserveGameAgentServerLine(lineStripped, lineRaw, isPrompt: false);
-                        else
+                        ObserveGameAgentServerLine(owningTab ?? ResolveCurrentMtcTabContext(),
+                            lineStripped, lineRaw, isPrompt: false);
+                        if (!allowUiObservers)
                             QueueEmbeddedUiObserverLine(lineStripped, lineRaw, isPrompt: false);
                         if (Core.GlobalModules.GlobalAutoRecorder.CurrentSector > 0)
                             Core.ScriptRef.SetCurrentSector(runtimeContext, Core.GlobalModules.GlobalAutoRecorder.CurrentSector);
@@ -824,6 +824,16 @@ public partial class MainWindow
                 }
             }
 
+            // Relog can halt before its final prompt arrives. Wake startup on the
+            // owning connection even when this tab has no queued UI observers.
+            if (owningTab?.Mombot.Enabled == true &&
+                (owningTab.MombotStartupDataGatherPending || owningTab.MombotStartupPostInitPending) &&
+                MombotPromptClassifier.IsStartupPrompt(NormalizeMombotPromptComparisonValue(
+                    NativeMombotStartupBridge.GetServerLine(runtimeContext))))
+            {
+                PostToMtcTabSession(owningTab, () => ScheduleNativeMombotStartupWatch(owningTab));
+            }
+
             if (queuedUiObserverLines is { Count: > 0 } && owningTab is not null)
             {
                 var capturedUiObserverLines = queuedUiObserverLines.ToArray();
@@ -860,7 +870,10 @@ public partial class MainWindow
         gi.Connected += (_, _) =>
         {
             if (owningTab is not null)
+            {
+                owningTab.GameTimeZone.Reset(DateTimeOffset.Now);
                 ResetOpenTwMapSync(owningTab);
+            }
             bool wasConnected = owningTab is not null
                 ? Interlocked.Exchange(ref owningTab.EmbeddedServerConnectedState, 1) == 1
                 : _state.Connected;
@@ -886,7 +899,10 @@ public partial class MainWindow
         gi.Disconnected += (_, _) =>
         {
             if (owningTab is not null)
+            {
+                owningTab.GameTimeZone.Clear();
                 CancelOpenTwMapSync(owningTab);
+            }
             bool wasConnected = owningTab is not null
                 ? Interlocked.Exchange(ref owningTab.EmbeddedServerConnectedState, 0) == 1
                 : _state.Connected;
@@ -1013,8 +1029,14 @@ public partial class MainWindow
             });
         };
 
-        gi.ScriptStopped += (_, _) =>
+        gi.ScriptStopped += (_, args) =>
         {
+            if (args is Core.ScriptStoppedEventArgs stopped && owningTab is not null &&
+                Volatile.Read(ref owningTab.Closed) == 0 && ReferenceEquals(owningTab.GameInstance, gi))
+            {
+                owningTab.JsonRpcServer?.PublishScriptStopped(gi.GameName, stopped);
+            }
+
             bool activeTab = owningTab is null || owningTab.Id == Volatile.Read(ref _activeMtcTabId);
             if (activeTab)
             {
@@ -1065,7 +1087,6 @@ public partial class MainWindow
         };
 
         _gameInstance = gi;
-        ApplyEmbeddedTerminalOutputMode();
         SyncEmbeddedTerminalClientType(gi.GetClientType(EmbeddedLocalClientIndex));
         ReloadRegisteredBotConfigs();
         SyncMombotRuntimeConfigFromTwxpCfg(gameConfig);
@@ -1225,9 +1246,6 @@ public partial class MainWindow
             RebindMtcTabSessionAfterAwait(owningTab);
         }
         _mombot.DetachSession();
-        _terminalLivePaused = false;
-        if (owningTab is { } tab)
-            tab.TerminalLivePaused = false;
         ClearPausedTerminalChunks(owningTab);
         UpdateTerminalLiveSelector();
 

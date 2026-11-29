@@ -81,6 +81,13 @@ RUNTIMES = {
     },
 }
 
+GPU_RUNTIMES = {
+    "linux-x64": ("llama-b10090-bin-ubuntu-vulkan-x64.tar.gz",
+                  "dfb21d843548f90cb8d9debbdd74bdbd3471d38a140fcba6beb39a9ead444b58"),
+    "win-x64": ("llama-b10090-bin-win-vulkan-x64.zip",
+                "d0a4ec8483ce49102ebb2c7c7a81b4394512b4c3be810bd084b17b77567df594"),
+}
+
 
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -148,8 +155,7 @@ def copy_app(project_root: Path, output: Path) -> None:
     shutil.copy2(project_root.parent / "Source" / "Tools" / "twxdb-query.py", package_dir / "twxdb_query.py")
 
 
-def copy_llama_runtime(extracted: Path, output: Path, windows: bool) -> None:
-    destination = output / "runtime" / "llama"
+def copy_llama_runtime(extracted: Path, destination: Path, windows: bool) -> None:
     destination.mkdir(parents=True)
     server_name = "llama-server.exe" if windows else "llama-server"
     servers = list(extracted.rglob(server_name))
@@ -275,7 +281,14 @@ def build(args: argparse.Namespace) -> Path:
 
         llama_extract = temporary / "llama"
         extract_archive(llama_archive, llama_extract)
-        copy_llama_runtime(llama_extract, payload, bool(runtime["windows"]))
+        copy_llama_runtime(llama_extract, payload / "runtime" / "llama", bool(runtime["windows"]))
+        if args.rid in GPU_RUNTIMES:
+            gpu_name, gpu_hash = GPU_RUNTIMES[args.rid]
+            gpu_archive = cache / gpu_name
+            download(f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_RELEASE}/{gpu_name}", gpu_archive, gpu_hash)
+            gpu_extract = temporary / "llama-gpu"
+            extract_archive(gpu_archive, gpu_extract)
+            copy_llama_runtime(gpu_extract, payload / "runtime" / "llama-gpu", bool(runtime["windows"]))
         write_launchers(payload, bool(runtime["windows"]))
         write_manifest(payload, args.rid)
 

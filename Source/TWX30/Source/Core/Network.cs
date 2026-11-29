@@ -625,10 +625,12 @@ namespace TWXProxy.Core
             ScriptLoaded?.Invoke(this, EventArgs.Empty);
         }
 
-        public void NotifyScriptStop()
+        public void NotifyScriptStop() => NotifyScriptStop(EventArgs.Empty);
+
+        internal void NotifyScriptStop(EventArgs args)
         {
             _ = SendEchoMarkAsync(3);
-            ScriptStopped?.Invoke(this, EventArgs.Empty);
+            ScriptStopped?.Invoke(this, args);
         }
 
         private async Task SendEchoMarkAsync(byte mark)
@@ -3734,6 +3736,14 @@ namespace TWXProxy.Core
         {
             Data = data;
         }
+    }
+
+    public sealed class ScriptStoppedEventArgs(string name, string reference, bool isSystemScript, bool isBot) : EventArgs
+    {
+        public string Name { get; } = name;
+        public string Reference { get; } = reference;
+        public bool IsSystemScript { get; } = isSystemScript;
+        public bool IsBot { get; } = isBot;
     }
 
     public sealed class FastServerDataEventArgs : EventArgs

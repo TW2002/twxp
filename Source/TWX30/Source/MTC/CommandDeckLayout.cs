@@ -21,6 +21,15 @@ public partial class MainWindow
     private TextBlock? _commandDeckIdentity;
     private StackPanel? _commandDeckPages;
     private readonly Dictionary<int, CommandDeckConsole> _commandDeckConsoles = new();
+    private readonly List<int> _commandDeckOrder = [];
+    private Canvas? _commandDeckDragLayer;
+    private Border? _commandDeckDragGhost;
+    private TextBlock? _commandDeckDragLabel;
+    private IPointer? _commandDeckDragPointer;
+    private int _commandDeckDragId = -1;
+    private int _commandDeckDropIndex = -1;
+    private Point _commandDeckDragStart;
+    private bool _commandDeckDragging;
     private int _commandDeckPage;
     private int? _commandDeckExpanded;
     private Thumb? _commandDeckInspectorGrip;
@@ -32,7 +41,9 @@ public partial class MainWindow
     private readonly ContentControl _commandDeckToolbarHost = new();
     private readonly ContentControl _menuToolsHost = new();
     private StackPanel? _menuInlineTools;
+    private StackPanel? _menuDeckTools;
     private Button? _menuToolsOverflow;
+    private Button? _classicAssistantButton;
     private Flyout? _menuToolsFlyout;
     private bool ShowMainStatusBar => _appPrefs.ShowBottomBar && !_useCommandDeckSkin;
     private (int Game, TWXProxy.Core.ModDatabase? Database, int Sector, long Stamp, int Corp, string Trader)? _commandDeckTacticalContext;
@@ -41,6 +52,7 @@ public partial class MainWindow
 
     private Control BuildCommandDeckLayout()
     {
+        ClearCommandDeckConsoleDrag();
         foreach (var tab in _mtcTabs) Interlocked.Exchange(ref tab.DeckConsoleVisible, 0);
         RecreateDeckShellControls();
         _deckPanels.Clear(); _deckSurface = null; _deckPanelsInitialized = false;
@@ -70,6 +82,14 @@ public partial class MainWindow
             RowDefinitions = new RowDefinitions("*,*"), ColumnDefinitions = new ColumnDefinitions("*,*"),
         };
         _deckWorkspaceHost = new Grid { Children = { _commandDeckConsoleGrid }, ClipToBounds = true };
+        _commandDeckDragLabel = new TextBlock { Foreground = HudText, FontSize = 12,
+            FontWeight = FontWeight.Bold, TextTrimming = TextTrimming.CharacterEllipsis };
+        _commandDeckDragGhost = new Border { Width = 220, Height = 38, Padding = new Thickness(9),
+            Background = HudHeaderAlt, BorderBrush = HudAccent, BorderThickness = new Thickness(2),
+            CornerRadius = new CornerRadius(4), Child = _commandDeckDragLabel, IsVisible = false };
+        _commandDeckDragLayer = new Canvas { IsHitTestVisible = false };
+        _commandDeckDragLayer.Children.Add(_commandDeckDragGhost);
+        _deckWorkspaceHost.Children.Add(_commandDeckDragLayer);
         Grid.SetColumn(_deckWorkspaceHost, 2);
         _commandDeckRoot.Children.Add(_deckWorkspaceHost);
         _commandDeckReportsGrip = BuildCommandDeckDivider(true);
@@ -82,22 +102,70 @@ public partial class MainWindow
         };
         _commandDeckReports = null;
         _commandDeckRight = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Background = HudFrame };
+        _commandDeckRight.SizeChanged += (_, _) => ApplyAssistantHeight(docked: true);
         _commandDeckRight.Children.Add(_commandDeckReportsHost);
         var tactical = DeckInspectorSection("Tactical", _tacticalMap!);
+        tactical.Available = _appPrefs.CommandDeckShowTacticalMap;
         Grid.SetRow(tactical, 1); _commandDeckRight.Children.Add(tactical);
+        if (_deckAssistantHost != null) _deckAssistantHost.Content = null;
+        _deckAssistantHost = new ContentControl
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
+            IsVisible = !_appPrefs.CommandDeckShowTacticalMap,
+        };
+        Grid.SetRow(_deckAssistantHost, 1); _commandDeckRight.Children.Add(_deckAssistantHost);
         Grid.SetColumn(_commandDeckRight, 4);
         _commandDeckRoot.Children.Add(_commandDeckRight);
 
-        foreach (var tab in _mtcTabs.Where(t => t.IsLiveSession))
+        foreach (var tab in OrderedCommandDeckTabs())
         {
             var terminal = CreateTerminalControl(tab);
-            terminal.SetMinimumGridSize(DeckConsoleDefaultColumns, DeckConsoleDefaultRows);
+            terminal.SetMinimumGridSize(DeckConsoleDefaultColumns, 3);
             _deckTerminalControls.Add(tab.Id, terminal);
+            var commPanel = new CommandDeckCommPanel(
+                () => tab.CommSelectedChannel,
+                channel =>
+                {
+                    tab.CommSelectedChannel = channel;
+                    if (tab.Id == _activeMtcTabId)
+                    {
+                        _commSelectedChannel = channel;
+                        SyncSelectedCommTab();
+                        RefreshCommComposerState();
+                    }
+                },
+                () => tab.CommPrivateTarget,
+                target =>
+                {
+                    tab.CommPrivateTarget = target;
+                    if (tab.Id == _activeMtcTabId) _commPrivateTarget = target;
+                },
+                (text, viewer, channel) => UpdateCommTextBlock(text, viewer, channel, tab.CommEntries),
+                (channel, target, message) => SendCommandDeckCommMessageAsync(tab, channel, target, message),
+                DeckPalette);
             var console = new CommandDeckConsole(terminal,
                 () => SelectCommandDeckGame(tab.Id), () => ExpandCommandDeckGame(tab.Id),
-                () => CloseMtcTab(tab.Id), DeckPalette) { Margin = new Thickness(4) };
+                () => CloseMtcTab(tab.Id),
+                () => RunCommandDeckMacroAction(tab.Id, StartTemporaryMacroRecording),
+                () => RunCommandDeckMacroAction(tab.Id, StopTemporaryMacroRecording),
+                () => RunCommandDeckMacroAction(tab.Id, () =>
+                {
+                    if (!IsActiveQuickMacroOverlayVisible())
+                        _ = OpenQuickMacroWindowAsync();
+                }),
+                () => ToggleCommandDeckComms(tab.Id),
+                anchor => ShowCommandDeckProxyMenu(tab, anchor),
+                commPanel,
+                DeckPalette) { Margin = new Thickness(4) };
+            console.SetCommVisible(tab.CommWindowVisible);
+            console.SizeChanged += (_, _) =>
+            {
+                if (tab.QuickMacroPlayOverlay is { IsVisible: true } overlay)
+                    PositionQuickMacroOverlay(overlay);
+            };
             _commandDeckConsoles.Add(tab.Id, console);
             _commandDeckConsoleGrid.Children.Add(console);
+            AttachCommandDeckConsoleDrag(tab.Id, console);
         }
         _deckWorkspaceMinimumWidth = 2 * (_deckTerminalControls.Values.FirstOrDefault()?.MinimumPixelWidth ?? 640) + 24;
         _deckWorkspaceMinimumHeight = 2 * (_deckTerminalControls.Values.FirstOrDefault()?.MinimumPixelHeight ?? 360) + 160;
@@ -123,11 +191,12 @@ public partial class MainWindow
         { _commandDeckExpanded = null; LayoutCommandDeckPage(); }, DeckPalette));
         controls.Children.Add(CommandDeckConsole.ActionButton("\u21ba", "Reset deck layout", () =>
         {
+            _commandDeckOrder.Clear();
             _appPrefs.CommandDeckInspectorWidth = 250; _appPrefs.CommandDeckReportsWidth = 300;
             _commandDeckRoot!.ColumnDefinitions[0].Width = new GridLength(UiSize(250));
             _appPrefs.CommandDeckClosedPanels.Clear(); _appPrefs.CommandDeckCollapsedPanels.Clear();
             UpdateCommandDeckPanels();
-            _commandDeckExpanded = null; LayoutCommandDeckPage(); _appPrefs.Save();
+            _commandDeckExpanded = null; UpdateCommandDeckSelection(); LayoutCommandDeckPage(); _appPrefs.Save();
         }, DeckPalette));
         Button? panels = null;
         panels = CommandDeckConsole.ActionButton("\u2637", "Show or hide deck panels", () =>
@@ -157,17 +226,26 @@ public partial class MainWindow
     {
         _statusBar.IsVisible = ShowMainStatusBar;
         _commandDeckToolbarHost.IsVisible = _useCommandDeckSkin;
-        if (_menuInlineTools == null || _menuToolsFlyout == null || _menuToolsOverflow == null) return;
+        if (_classicAssistantButton is not null)
+            _classicAssistantButton.IsVisible = !_useCommandDeckSkin;
+        if (_menuInlineTools == null || _menuDeckTools == null || _menuToolsFlyout == null || _menuToolsOverflow == null) return;
         _menuToolsFlyout.Hide();
         _menuToolsHost.Content = null;
         _menuToolsFlyout.Content = null;
+        _menuInlineTools.Children.Remove(_statusMacroHost);
+        _menuDeckTools.Children.Remove(_statusMacroHost);
+        _menuDeckTools.Children.Remove(_menuToolsOverflow);
         if (_useCommandDeckSkin)
         {
+            _menuDeckTools.Children.Add(_statusMacroHost);
+            _menuDeckTools.Children.Add(_menuToolsOverflow);
             _menuToolsFlyout.Content = _menuInlineTools;
-            _menuToolsHost.Content = _menuToolsOverflow;
+            _menuToolsHost.Content = _menuDeckTools;
         }
         else
         {
+            int macroIndex = _menuInlineTools.Children.IndexOf(_statusMacrosFrame);
+            _menuInlineTools.Children.Insert(macroIndex + 1, _statusMacroHost);
             _commandDeckToolbarHost.Content = null;
             _menuToolsHost.Content = _menuInlineTools;
         }
@@ -252,7 +330,7 @@ public partial class MainWindow
         foreach (var pair in _commandDeckPanels)
             pair.Value.SetState(_appPrefs.CommandDeckClosedPanels.Contains(pair.Key), _appPrefs.CommandDeckCollapsedPanels.Contains(pair.Key));
         UpdateCommandDeckPanelSpace();
-        bool rightVisible = _appPrefs.ScriptWindowsInsideMtc ||
+        bool rightVisible = !_appPrefs.CommandDeckShowTacticalMap || _appPrefs.ScriptWindowsInsideMtc ||
             (_commandDeckPanels.TryGetValue("Tactical", out var tactical) && tactical.IsVisible);
         if (_commandDeckRoot == null) return;
         _commandDeckReportsGrip!.IsVisible = rightVisible;
@@ -277,7 +355,7 @@ public partial class MainWindow
         var grip = new Thumb { Width = 8, Focusable = true, Cursor = new Cursor(StandardCursorType.SizeWestEast),
             Template = new FuncControlTemplate<Thumb>((_, _) => new Border { Background = HudEdge, Width = 2,
                 HorizontalAlignment = HorizontalAlignment.Center }) };
-        ToolTip.SetTip(grip, reports ? "Resize script windows" : "Resize inspector and Notes");
+        ToolTip.SetTip(grip, reports ? "Resize assistant and script windows" : "Resize inspector and Notes");
         grip.DragDelta += (_, e) => ResizeCommandDeckPane(reports, e.Vector.X);
         grip.DragCompleted += (_, _) => _appPrefs.Save();
         grip.KeyDown += (_, e) =>
@@ -314,8 +392,17 @@ public partial class MainWindow
         }
         _commandDeckPanels["Notes"].Available = notes;
         bool inside = _appPrefs.ScriptWindowsInsideMtc;
+        if (_commandDeckPanels.TryGetValue("Tactical", out var tactical))
+            tactical.Available = _appPrefs.CommandDeckShowTacticalMap;
         UpdateCommandDeckPanels();
+        if (_deckAssistantHost != null)
+        {
+            bool assistant = !_appPrefs.CommandDeckShowTacticalMap;
+            _deckAssistantHost.IsVisible = assistant;
+            ApplyAssistantHeight(docked: true);
+        }
         _commandDeckReportsHost.IsVisible = inside;
+        RefreshGameAgentSurface();
         if (inside && _commandDeckReports == null)
         {
             _commandDeckReports = new CommandDeckScriptWindows(_mtcTabs.Where(t => t.IsLiveSession).Select(tab =>
@@ -335,6 +422,161 @@ public partial class MainWindow
         FocusActiveTerminal();
     }
 
+    private MtcTabPrototype[] OrderedCommandDeckTabs()
+    {
+        var liveTabs = _mtcTabs.Where(tab => tab.IsLiveSession).ToArray();
+        var byId = liveTabs.ToDictionary(tab => tab.Id);
+        _commandDeckOrder.RemoveAll(id => !byId.ContainsKey(id));
+        foreach (var tab in liveTabs)
+            if (!_commandDeckOrder.Contains(tab.Id)) _commandDeckOrder.Add(tab.Id);
+        return _commandDeckOrder.Select(id => byId[id]).ToArray();
+    }
+
+    private void AttachCommandDeckConsoleDrag(int id, CommandDeckConsole console)
+    {
+        var handle = console.DragHandle;
+        handle.PointerPressed += (_, e) => BeginCommandDeckConsoleDrag(id, handle, e);
+        handle.PointerMoved += (_, e) => MoveCommandDeckConsoleDrag(id, e);
+        handle.PointerReleased += (_, e) => EndCommandDeckConsoleDrag(id, e);
+        handle.PointerCaptureLost += (_, _) =>
+        {
+            if (_commandDeckDragId == id) ClearCommandDeckConsoleDrag();
+        };
+    }
+
+    private void BeginCommandDeckConsoleDrag(int id, Control handle, PointerPressedEventArgs e)
+    {
+        if (_commandDeckConsoleGrid == null ||
+            !e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed) return;
+        ClearCommandDeckConsoleDrag();
+        _commandDeckDragId = id;
+        _commandDeckDragPointer = e.Pointer;
+        _commandDeckDragStart = e.GetPosition(_commandDeckConsoleGrid);
+        e.Pointer.Capture(handle);
+        e.Handled = true;
+    }
+
+    private void MoveCommandDeckConsoleDrag(int id, PointerEventArgs e)
+    {
+        if (_commandDeckDragId != id || _commandDeckConsoleGrid == null) return;
+        if (!e.GetCurrentPoint(_commandDeckConsoleGrid).Properties.IsLeftButtonPressed)
+        {
+            ClearCommandDeckConsoleDrag();
+            return;
+        }
+
+        Point point = e.GetPosition(_commandDeckConsoleGrid);
+        if (!_commandDeckDragging)
+        {
+            bool moved = Math.Abs(point.X - _commandDeckDragStart.X) >= UiSize(6) ||
+                         Math.Abs(point.Y - _commandDeckDragStart.Y) >= UiSize(6);
+            if (!moved || OrderedCommandDeckTabs().Length < 2 || _commandDeckExpanded.HasValue) return;
+            _commandDeckDragging = true;
+            if (_commandDeckDragLabel != null)
+                _commandDeckDragLabel.Text = _mtcTabs.FirstOrDefault(tab => tab.Id == id)?.Title ?? "Console";
+            if (_commandDeckDragGhost != null) _commandDeckDragGhost.IsVisible = true;
+        }
+
+        MoveCommandDeckDragGhost(point);
+        int dropIndex = ResolveCommandDeckDropIndex(e);
+        if (dropIndex != _commandDeckDropIndex)
+        {
+            _commandDeckDropIndex = dropIndex;
+            var tabs = OrderedCommandDeckTabs();
+            int targetId = dropIndex >= 0 && dropIndex < tabs.Length ? tabs[dropIndex].Id : -1;
+            foreach (var pair in _commandDeckConsoles)
+                pair.Value.SetDragFeedback(pair.Key == id, pair.Key == targetId && targetId != id);
+        }
+        e.Handled = true;
+    }
+
+    private void MoveCommandDeckDragGhost(Point point)
+    {
+        if (_commandDeckDragLayer == null || _commandDeckDragGhost == null) return;
+        Canvas.SetLeft(_commandDeckDragGhost, Math.Clamp(point.X + 12, 0,
+            Math.Max(0, _commandDeckDragLayer.Bounds.Width - _commandDeckDragGhost.Width)));
+        Canvas.SetTop(_commandDeckDragGhost, Math.Clamp(point.Y + 12, 0,
+            Math.Max(0, _commandDeckDragLayer.Bounds.Height - _commandDeckDragGhost.Height)));
+    }
+
+    private int ResolveCommandDeckDropIndex(PointerEventArgs e)
+    {
+        var tabs = OrderedCommandDeckTabs();
+        if (tabs.Length == 0) return -1;
+        if (_commandDeckPages is { IsVisible: true } pages)
+        {
+            Point pagePoint = e.GetPosition(pages);
+            for (int i = 0; i < pages.Children.Count; i++)
+                if (pages.Children[i].Bounds.Contains(pagePoint))
+                    return Math.Min(i * 4, tabs.Length - 1);
+        }
+
+        if (_commandDeckConsoleGrid == null) return -1;
+        Point point = e.GetPosition(_commandDeckConsoleGrid);
+        Rect bounds = _commandDeckConsoleGrid.Bounds;
+        if (point.X < 0 || point.Y < 0 || point.X >= bounds.Width || point.Y >= bounds.Height)
+            return -1;
+        int cell = (point.Y >= bounds.Height / 2 ? 2 : 0) +
+                   (point.X >= bounds.Width / 2 ? 1 : 0);
+        return Math.Min(_commandDeckPage * 4 + cell, tabs.Length - 1);
+    }
+
+    private void EndCommandDeckConsoleDrag(int id, PointerReleasedEventArgs e)
+    {
+        if (_commandDeckDragId != id) return;
+        bool dragging = _commandDeckDragging;
+        int dropIndex = dragging ? ResolveCommandDeckDropIndex(e) : -1;
+        ClearCommandDeckConsoleDrag();
+        if (dragging)
+        {
+            if (dropIndex >= 0) ReorderCommandDeckConsole(id, dropIndex);
+        }
+        else SelectCommandDeckGame(id);
+        e.Handled = true;
+    }
+
+    private void ClearCommandDeckConsoleDrag()
+    {
+        _commandDeckDragId = -1;
+        _commandDeckDropIndex = -1;
+        _commandDeckDragging = false;
+        if (_commandDeckDragGhost != null) _commandDeckDragGhost.IsVisible = false;
+        foreach (var console in _commandDeckConsoles.Values)
+            console.SetDragFeedback(false, false);
+        var pointer = _commandDeckDragPointer;
+        _commandDeckDragPointer = null;
+        pointer?.Capture(null);
+    }
+
+    private void ReorderCommandDeckConsole(int id, int targetIndex)
+    {
+        var tabs = OrderedCommandDeckTabs();
+        int sourceIndex = Array.FindIndex(tabs, tab => tab.Id == id);
+        if (sourceIndex < 0 || targetIndex < 0 || targetIndex >= tabs.Length || sourceIndex == targetIndex)
+            return;
+        _commandDeckOrder.RemoveAt(sourceIndex);
+        _commandDeckOrder.Insert(targetIndex, id);
+        _commandDeckExpanded = null;
+        SelectCommandDeckGame(id);
+        LayoutCommandDeckPage();
+    }
+
+    private void ToggleCommandDeckComms(int id)
+    {
+        var tab = _mtcTabs.FirstOrDefault(item => item.Id == id);
+        if (tab == null) return;
+        ActivateMtcTab(id);
+        ExecuteInMtcTabSession(tab, ToggleCommWindow);
+        UpdateCommandDeckSelection();
+    }
+
+    private void RunCommandDeckMacroAction(int id, Action action)
+    {
+        SelectCommandDeckGame(id);
+        ExecuteInActiveMtcTabSession(action);
+        RefreshCommandDeckMetadata();
+    }
+
     private void ExpandCommandDeckGame(int id)
     {
         SelectCommandDeckGame(id);
@@ -345,7 +587,7 @@ public partial class MainWindow
     private void UpdateCommandDeckSelection()
     {
         if (_commandDeckRoot == null) return;
-        var tabs = _mtcTabs.Where(t => t.IsLiveSession).ToArray();
+        var tabs = OrderedCommandDeckTabs();
         int index = Array.FindIndex(tabs, t => t.Id == _activeMtcTabId);
         int nextPage = Math.Max(0, index / 4);
         if (nextPage != _commandDeckPage || (_commandDeckExpanded.HasValue && _commandDeckExpanded != _activeMtcTabId))
@@ -357,16 +599,17 @@ public partial class MainWindow
     private void LayoutCommandDeckPage()
     {
         if (_commandDeckConsoleGrid == null) return;
-        var tabs = _mtcTabs.Where(t => t.IsLiveSession).ToArray();
+        var tabs = OrderedCommandDeckTabs();
         _commandDeckPage = Math.Clamp(_commandDeckPage, 0, Math.Max(0, (tabs.Length - 1) / 4));
         for (int i = 0; i < tabs.Length; i++)
         {
             var tab = tabs[i];
             if (!_commandDeckConsoles.TryGetValue(tab.Id, out var console)) continue;
             bool visible = i / 4 == _commandDeckPage && (!_commandDeckExpanded.HasValue || _commandDeckExpanded == tab.Id);
-            bool wasVisible = Interlocked.Exchange(ref tab.DeckConsoleVisible, visible ? 1 : 0) != 0;
+            bool wasVisible = SetDeckConsoleVisibility(tab, visible);
             console.IsVisible = visible;
-            if (visible && !wasVisible) RenderPendingDisplaySnapshotOnActivation(tab);
+            if (_deckTerminalControls.TryGetValue(tab.Id, out var terminal))
+                terminal.SetRedrawSuspended(!visible);
             Grid.SetRow(console, _commandDeckExpanded.HasValue ? 0 : i % 4 / 2);
             Grid.SetColumn(console, _commandDeckExpanded.HasValue ? 0 : i % 2);
             Grid.SetRowSpan(console, _commandDeckExpanded.HasValue ? 2 : 1);
@@ -382,12 +625,23 @@ public partial class MainWindow
                 button.Click += (_, _) => SelectCommandDeckGame(id);
                 _commandDeckPages.Children.Add(button);
             }
+        if (ActiveMtcTab?.QuickMacroPlayOverlay is { IsVisible: true } overlay)
+        {
+            PositionQuickMacroOverlay(overlay);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_useCommandDeckSkin && ReferenceEquals(ActiveMtcTab?.QuickMacroPlayOverlay, overlay))
+                    PositionQuickMacroOverlay(overlay);
+            }, DispatcherPriority.Loaded);
+        }
         RefreshCommandDeckMetadata();
     }
 
     private void RefreshCommandDeckMetadata()
     {
         if (!_useCommandDeckSkin || _commandDeckRoot == null) return;
+        if (!_appPrefs.CommandDeckShowTacticalMap && !ReferenceEquals(ActiveMtcTab, _assistantSurfaceOwner))
+            RefreshGameAgentSurface();
         RefreshCommandDeckTacticalContext();
         foreach (var tab in _mtcTabs)
         {
@@ -411,11 +665,18 @@ public partial class MainWindow
                 int port = tab.EmbeddedGameConfig?.Port ?? tab.State.Port;
                 string endpoint = string.IsNullOrWhiteSpace(host) ? "No server" : $"{host}:{port}";
                 string mode = tab.Mombot.Enabled ? tab.Mombot.GetStatusSnapshot().Mode : "Off";
+                bool busted = IsSectorBusted(database, tab.State.Sector);
+                if (active) _deckSectorBustIndicator.IsVisible = busted;
                 console.Update(tab.Title, endpoint + (connected ? " / Connected" : " / Disconnected"),
                     Sector(header?.StarDock, "$STARDOCK", "$MAP~STARDOCK", "$MAP~stardock", "$BOT~STARDOCK"),
                     Sector(null, "$MAP~BACKDOOR", "$MAP~backdoor", "$backdoor"),
                     Sector(header?.Rylos, "$MAP~RYLOS", "$MAP~rylos", "$BOT~RYLOS"),
-                    string.IsNullOrWhiteSpace(mode) ? "General" : mode, active, _commandDeckExpanded == tab.Id);
+                    Sector(header?.AlphaCentauri, "$MAP~ALPHA_CENTAURI", "$MAP~alpha_centauri", "$BOT~ALPHA_CENTAURI"),
+                    string.IsNullOrWhiteSpace(mode) ? "General" : mode,
+                    tab.GameTimeZone.Label,
+                    connected, active ? _temporaryMacroRecording : tab.TemporaryMacroRecording,
+                    active, _commandDeckExpanded == tab.Id, busted,
+                    _appPrefs.EnableRedAlertMode && tab.RedAlertEnabled);
                 console.RefreshExploration(database);
             }
             _commandDeckReports?.UpdateSourceTitle(tab.Id, tab.Title, active);
@@ -427,7 +688,7 @@ public partial class MainWindow
 
     private void RefreshCommandDeckTacticalContext()
     {
-        if (!_useCommandDeckSkin || _tacticalMap == null) return;
+        if (!_useCommandDeckSkin || !_appPrefs.CommandDeckShowTacticalMap || _tacticalMap == null) return;
         var owner = ActiveMtcTab;
         var database = owner?.RuntimeContext.ActiveDatabase ?? owner?.SessionDb;
         if (database is not { IsOpen: true }) database = null;

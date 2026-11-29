@@ -9,7 +9,7 @@ namespace MTC;
 /// Persisted in <programdir>/config.twx under the MtcPrefs section, with
 /// shared program/scripts paths stored in the SharedPaths section.
 /// </summary>
-public class AppPreferences
+public partial class AppPreferences
 {
     public const int MaxRecentFiles = 10;
     public const int CurrentCommandDeckLayoutVersion = 6;
@@ -119,6 +119,7 @@ public class AppPreferences
     public bool ShowNotesPanel { get; set; }
     public double TerminalFontSize { get; set; } = TerminalControl.DefaultFontSize;
     public int ScrollbackLines { get; set; } = DefaultScrollbackLines;
+    public bool ConserveMemory { get; set; }
     public bool PreparedVmEnabled { get; set; } = true;
     public bool StaleConnectionProbeEnabled { get; set; } = true;
     public int StaleConnectionProbeTimeoutSeconds { get; set; } = DefaultLocalInputResponseTimeoutSeconds;
@@ -129,6 +130,7 @@ public class AppPreferences
     public double NotesPaneWidth { get; set; }
     public double CommandDeckInspectorWidth { get; set; } = 250;
     public double CommandDeckReportsWidth { get; set; } = 300;
+    public bool CommandDeckShowTacticalMap { get; set; }
     public HashSet<string> CommandDeckClosedPanels { get; set; } = new(StringComparer.Ordinal);
     public HashSet<string> CommandDeckCollapsedPanels { get; set; } = new(StringComparer.Ordinal);
     public bool ScriptWindowsInsideMtc { get; set; } = true;
@@ -162,15 +164,13 @@ public class AppPreferences
     public string GameAgentLmStudioEndpoint { get; set; } = "http://127.0.0.1:1234/v1/chat/completions";
     public int GameAgentLmStudioPort { get; set; } = 1234;
     public int GameAgentOllamaPort { get; set; } = 11434;
+    public int GameAgentTwxdbPort { get; set; } = TwxdbAssistantService.DefaultPort;
+    public bool GameAgentFullAutomation { get; set; }
     public string GameAgentOpenAiApiKey { get; set; } = string.Empty;
     public string GameAgentAnthropicApiKey { get; set; } = string.Empty;
+    public string GameAgentOpenRouterApiKey { get; set; } = string.Empty;
     public int GameAgentContextLimitCharacters { get; set; } = 32768;
     public Dictionary<string, string> GameAgentProviderModels { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public bool JsonRpcEnabled { get; set; }
-    public string JsonRpcBindAddress { get; set; } = "127.0.0.1";
-    public int JsonRpcPort { get; set; } = 7623;
-    public string JsonRpcAuthToken { get; set; } = GenerateJsonRpcAuthToken();
-    public string JsonRpcApprovalLevel { get; set; } = MtcRpcApprovalLevels.ApproveActions;
 
     private static string LegacySharedPrefsPath()
         => Path.Combine(AppPaths.AppDataDir, "prefs.xml");
@@ -235,6 +235,8 @@ public class AppPreferences
             Core.SharedPathSettingsStore.Save(ProgramDirectory, ScriptsDirectory);
             string configPath = Core.SharedPaths.GetConfigFilePath(ProgramDirectory);
             var document = Core.SharedConfigFile.LoadOrCreate(configPath);
+            XElement? legacyAssistant = Core.SharedConfigFile.GetSection(document, Core.SharedConfigFile.MtcPrefsSectionName)
+                ?.Element("GameAgent");
 
             var section = new XElement(
                 Core.SharedConfigFile.MtcPrefsSectionName,
@@ -254,6 +256,7 @@ public class AppPreferences
                 new XElement("ShowNotesPanel", ShowNotesPanel),
                 new XElement("TerminalFontSize", TerminalFontSize.ToString(CultureInfo.InvariantCulture)),
                 new XElement("ScrollbackLines", NormalizeScrollbackLines(ScrollbackLines)),
+                new XElement("ConserveMemory", ConserveMemory),
                 new XElement("PreparedVmEnabled", PreparedVmEnabled),
                 new XElement("StaleConnectionProbeEnabled", StaleConnectionProbeEnabled),
                 new XElement("StaleConnectionProbeTimeoutSeconds", NormalizeNetworkWatchdogSeconds(StaleConnectionProbeTimeoutSeconds, DefaultLocalInputResponseTimeoutSeconds)),
@@ -264,6 +267,7 @@ public class AppPreferences
                 new XElement("NotesPaneWidth", NotesPaneWidth.ToString(CultureInfo.InvariantCulture)),
                 new XElement("CommandDeckInspectorWidth", CommandDeckInspectorWidth.ToString(CultureInfo.InvariantCulture)),
                 new XElement("CommandDeckReportsWidth", CommandDeckReportsWidth.ToString(CultureInfo.InvariantCulture)),
+                new XElement("CommandDeckShowTacticalMap", CommandDeckShowTacticalMap),
                 new XElement("CommandDeckClosedPanels", CommandDeckClosedPanels.OrderBy(x => x).Select(x => new XElement("Panel", x))),
                 new XElement("CommandDeckCollapsedPanels", CommandDeckCollapsedPanels.OrderBy(x => x).Select(x => new XElement("Panel", x))),
                 new XElement("ScriptWindowsInsideMtc", ScriptWindowsInsideMtc),
@@ -305,22 +309,7 @@ public class AppPreferences
                             ? new XAttribute("Height", MainWindowHeight.ToString(CultureInfo.InvariantCulture))
                             : null)
                     : null,
-                new XElement("GameAgent",
-                    new XElement("Provider", NormalizeGameAgentProvider(GameAgentProvider)),
-                    new XElement("LmStudioEndpoint", NormalizeGameAgentEndpoint(GameAgentLmStudioEndpoint)),
-                    new XElement("LmStudioPort", NormalizeGameAgentPort(GameAgentLmStudioPort, 1234)),
-                    new XElement("OllamaPort", NormalizeGameAgentPort(GameAgentOllamaPort, 11434)),
-                    new XElement("OpenAiApiKey", GameAgentOpenAiApiKey),
-                    new XElement("AnthropicApiKey", GameAgentAnthropicApiKey),
-                    new XElement("ContextLimitCharacters", NormalizeGameAgentContextLimit(GameAgentContextLimitCharacters)),
-                    new XElement("ProviderModels",
-                        GameAgentProviderModels
-                            .Where(pair => !string.IsNullOrWhiteSpace(pair.Key) &&
-                                           !string.IsNullOrWhiteSpace(pair.Value))
-                            .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-                            .Select(pair => new XElement("Model",
-                                new XAttribute("Provider", NormalizeGameAgentProvider(pair.Key)),
-                                pair.Value.Trim())))),
+                File.Exists(GameAgentSettingsPath) ? null : legacyAssistant,
                 new XElement("RecentFiles", RecentFiles.Select(path => new XElement("File", path))),
                 new XElement("ProxyServers",
                     ProxyServers
@@ -402,6 +391,9 @@ public class AppPreferences
             }
 
             XElement? root = Core.SharedConfigFile.GetSection(document, Core.SharedConfigFile.MtcPrefsSectionName);
+            if (root?.Element("GameAgent") is { } legacyAssistant)
+                prefs.ReadGameAgentSettings(legacyAssistant);
+            prefs.ReloadGameAgentPreferences();
             if (root == null)
                 return prefs;
 
@@ -437,6 +429,8 @@ public class AppPreferences
                 prefs.TerminalFontSize = NormalizeTerminalFontSize(terminalFontSize);
             if (int.TryParse((string?)root.Element("ScrollbackLines"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int scrollbackLines))
                 prefs.ScrollbackLines = NormalizeScrollbackLines(scrollbackLines);
+            if (bool.TryParse((string?)root.Element("ConserveMemory"), out bool conserveMemory))
+                prefs.ConserveMemory = conserveMemory;
             if (bool.TryParse((string?)root.Element("PreparedVmEnabled"), out bool preparedVmEnabled))
                 prefs.PreparedVmEnabled = preparedVmEnabled;
             if (bool.TryParse((string?)root.Element("StaleConnectionProbeEnabled"), out bool staleConnectionProbeEnabled))
@@ -462,6 +456,7 @@ public class AppPreferences
                 prefs.CommandDeckInspectorWidth = Math.Clamp(inspectorWidth, 180, 520);
             if (double.TryParse((string?)root.Element("CommandDeckReportsWidth"), NumberStyles.Float, CultureInfo.InvariantCulture, out double reportsWidth) && double.IsFinite(reportsWidth))
                 prefs.CommandDeckReportsWidth = Math.Clamp(reportsWidth, 180, 520);
+            prefs.CommandDeckShowTacticalMap = (bool?)root.Element("CommandDeckShowTacticalMap") ?? false;
             prefs.CommandDeckClosedPanels = root.Element("CommandDeckClosedPanels")?.Elements("Panel")
                 .Select(x => x.Value).ToHashSet(StringComparer.Ordinal) ?? new(StringComparer.Ordinal);
             prefs.CommandDeckCollapsedPanels = root.Element("CommandDeckCollapsedPanels")?.Elements("Panel")
@@ -511,29 +506,6 @@ public class AppPreferences
                     double.TryParse((string?)mainWindowPosition.Attribute("Height"), NumberStyles.Float, CultureInfo.InvariantCulture, out double mainWindowHeight))
                 {
                     prefs.SetMainWindowSize(mainWindowWidth, mainWindowHeight);
-                }
-            }
-
-            XElement? gameAgent = root.Element("GameAgent");
-            if (gameAgent != null)
-            {
-                prefs.GameAgentProvider = NormalizeGameAgentProvider((string?)gameAgent.Element("Provider"));
-                prefs.GameAgentLmStudioEndpoint = NormalizeGameAgentEndpoint((string?)gameAgent.Element("LmStudioEndpoint"));
-                if (int.TryParse((string?)gameAgent.Element("LmStudioPort"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int lmStudioPort))
-                    prefs.GameAgentLmStudioPort = NormalizeGameAgentPort(lmStudioPort, 1234);
-                if (int.TryParse((string?)gameAgent.Element("OllamaPort"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ollamaPort))
-                    prefs.GameAgentOllamaPort = NormalizeGameAgentPort(ollamaPort, 11434);
-                prefs.GameAgentOpenAiApiKey = ((string?)gameAgent.Element("OpenAiApiKey") ?? string.Empty).Trim();
-                prefs.GameAgentAnthropicApiKey = ((string?)gameAgent.Element("AnthropicApiKey") ?? string.Empty).Trim();
-                if (int.TryParse((string?)gameAgent.Element("ContextLimitCharacters"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int contextLimit))
-                    prefs.GameAgentContextLimitCharacters = NormalizeGameAgentContextLimit(contextLimit);
-
-                foreach (XElement model in gameAgent.Element("ProviderModels")?.Elements("Model") ?? Enumerable.Empty<XElement>())
-                {
-                    string provider = NormalizeGameAgentProvider((string?)model.Attribute("Provider"));
-                    string value = ((string?)model ?? string.Empty).Trim();
-                    if (!string.IsNullOrWhiteSpace(value))
-                        prefs.GameAgentProviderModels[provider] = value;
                 }
             }
 
@@ -783,6 +755,7 @@ public class AppPreferences
             "ollama" => "ollama",
             "openai" => "openai",
             "anthropic" => "anthropic",
+            "openrouter" or "open-router" => "openrouter",
             "lmstudio" => "lmstudio",
             "lm-studio" => "lmstudio",
             _ => "lmstudio",
@@ -878,11 +851,6 @@ public class AppPreferences
         }
 
         return null;
-    }
-
-    public void EnsureJsonRpcAuthToken()
-    {
-        JsonRpcAuthToken = NormalizeJsonRpcAuthToken(JsonRpcAuthToken);
     }
 
     public static string GenerateJsonRpcAuthToken()

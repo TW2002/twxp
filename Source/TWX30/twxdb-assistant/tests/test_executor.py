@@ -6,51 +6,66 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+from twxdb_assistant import executor
 from twxdb_assistant.executor import PlanError, execute_plan
 from twxdb_assistant.paths import resolve_games_dir, resolve_list_dir, resolve_program_dir
 from twxdb_assistant.planner import extract_plan
 
 
 class ExecutorIntegrationTests(unittest.TestCase):
-    GAME = "abandoned_stardock_b"
+    GAME = "v20"
+
+    def setUp(self):
+        self.games = Path(__file__).parent / "Fixtures" / "Xdb"
+        self.enterContext(patch.object(executor, "GAMES_DIR", self.games))
 
     def test_deadends_follow_source_list_order(self):
-        result = execute_plan({
-            "v": 1,
-            "op": "query",
-            "game": self.GAME,
-            "entity": "deadends",
-            "source_list": "abandoned_b.list",
-            "list_match": "deepest",
-            "select": ["deepest", "max_depth", "door", "list_order"],
-            "sort": ["list_order"],
-        })
-        self.assertEqual(result["count"], 15)
-        self.assertEqual(result["result"][0]["deepest"], 9711)
-        self.assertEqual(result["result"][0]["max_depth"], 3)
+        helper = executor._load_helper()
+        database = helper.load_xdb(self.games / "v20.xdb")
+        database["deadends"] = [
+            {"deepest": 90, "max_depth": 1, "door": 41},
+            {"deepest": 80, "max_depth": 2, "door": 51},
+            {"deepest": 70, "max_depth": 3, "door": 61},
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            lists = Path(root)
+            (lists / "ordered.list").write_text("70\n99\n90\n", encoding="ascii")
+            with patch.object(executor, "LIST_DIR", lists):
+                result = executor._execute_query({
+                    "game": self.GAME,
+                    "entity": "deadends",
+                    "source_list": "ordered.list",
+                    "list_match": "deepest",
+                    "select": ["deepest", "max_depth", "door", "list_order"],
+                    "sort": ["list_order"],
+                }, database, helper)
+        self.assertEqual(result["result"], [
+            {"deepest": 70, "max_depth": 3, "door": 61, "list_order": 0},
+            {"deepest": 90, "max_depth": 1, "door": 41, "list_order": 2},
+        ])
 
     def test_path_resolves_stardock_alias(self):
-        result = execute_plan({"v": 1, "op": "path", "game": self.GAME, "from": 1, "to": "stardock"})
-        self.assertTrue(result["found"])
-        self.assertEqual(result["route"][0], 1)
-        self.assertEqual(result["route"][-1], 6543)
-        self.assertEqual(result["hops"], len(result["route"]) - 1)
+        result = execute_plan({"v": 1, "op": "path", "game": self.GAME, "from": 42, "to": "stardock"})
+        self.assertFalse(result["found"])
+        self.assertEqual(result["to"], 6543)
+        self.assertIsNone(result["hops"])
 
     def test_path_resolves_sector_prefix(self):
         result = execute_plan({
             "v": 1,
             "op": "path",
             "game": self.GAME,
-            "from": "sector1",
-            "to": "stardock",
+            "from": "sector42",
+            "to": 70000,
         })
         self.assertTrue(result["found"])
-        self.assertEqual(result["route"][0], 1)
+        self.assertEqual(result["route"], [42, 70000])
+        self.assertEqual(result["hops"], 1)
 
     def test_neighbor_direction_is_respected(self):
         out_result = execute_plan({
             "v": 1, "op": "query", "game": self.GAME, "entity": "sectors",
-            "where": [{"field": "sector", "op": "=", "value": 1}],
+            "where": [{"field": "sector", "op": "=", "value": 42}],
             "neighbor": {"direction": "out", "where": [], "min": 1},
             "select": ["sector", "matching_neighbor_count"],
         })

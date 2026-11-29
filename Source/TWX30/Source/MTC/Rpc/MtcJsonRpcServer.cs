@@ -28,6 +28,7 @@ internal sealed class MtcJsonRpcServer : IDisposable
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _listenTask;
+    private System.Threading.Timer? _recoveryTimer;
     private MtcJsonRpcServerOptions _options = new();
     private bool _disposed;
 
@@ -41,7 +42,7 @@ internal sealed class MtcJsonRpcServer : IDisposable
         get
         {
             lock (_sync)
-                return _listener != null;
+                return IsRunningUnderLock();
         }
     }
 
@@ -51,6 +52,15 @@ internal sealed class MtcJsonRpcServer : IDisposable
         {
             lock (_sync)
                 return _options.Endpoint;
+        }
+    }
+
+    public int ListeningPort
+    {
+        get
+        {
+            lock (_sync)
+                return IsRunningUnderLock() ? _options.Port : 0;
         }
     }
 
@@ -73,17 +83,21 @@ internal sealed class MtcJsonRpcServer : IDisposable
 
             if (!options.Enabled)
             {
+                _recoveryTimer?.Dispose();
+                _recoveryTimer = null;
                 StopUnderLock();
                 _options = options;
                 return;
             }
 
             bool needsRestart =
-                _listener == null ||
+                !IsRunningUnderLock() ||
                 !string.Equals(_options.BindAddress, options.BindAddress, StringComparison.OrdinalIgnoreCase) ||
                 _options.Port != options.Port;
 
             _options = options;
+            _recoveryTimer ??= new System.Threading.Timer(_ => RecoverListener(), null,
+                TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
             if (!needsRestart)
                 return;
 
@@ -95,38 +109,84 @@ internal sealed class MtcJsonRpcServer : IDisposable
     public void Stop()
     {
         lock (_sync)
+        {
+            _recoveryTimer?.Dispose();
+            _recoveryTimer = null;
             StopUnderLock();
+        }
+    }
+
+    private bool IsRunningUnderLock()
+        => _listener?.IsListening == true && _listenTask is { IsCompleted: false } &&
+           _cts?.IsCancellationRequested == false;
+
+    private void RecoverListener()
+    {
+        lock (_sync)
+        {
+            if (_disposed || _recoveryTimer == null || !_options.Enabled || IsRunningUnderLock())
+                return;
+            StopUnderLock();
+            try { StartUnderLock(_options); }
+            catch (Exception ex)
+            {
+                TWXProxy.Core.GlobalModules.DebugLog($"[MTC.JsonRpc] listener recovery will retry: {ex.Message}\n");
+            }
+        }
     }
 
     private void StartUnderLock(MtcJsonRpcServerOptions options)
     {
-        var listener = new HttpListener();
-        listener.Prefixes.Add(options.Endpoint);
-        try
+        HttpListener? listener = null;
+        MtcJsonRpcServerOptions boundOptions = options;
+        for (int port = options.Port; port <= 65535; port++)
         {
-            listener.Start();
-        }
-        catch (HttpListenerException ex)
-            when (ex.ErrorCode == 48 ||
-                  ex.ErrorCode == 98 ||
-                  ex.Message.Contains("Address already in use", StringComparison.OrdinalIgnoreCase))
-        {
-            listener.Close();
-            throw new InvalidOperationException(
-                $"JSON-RPC endpoint {options.Endpoint} is already in use by another MTC instance or process.",
-                ex);
-        }
-        catch
-        {
-            listener.Close();
-            throw;
+            boundOptions = CopyWithPort(options, port);
+            listener = new HttpListener();
+            listener.Prefixes.Add(boundOptions.Endpoint);
+            try
+            {
+                listener.Start();
+                break;
+            }
+            catch (HttpListenerException ex) when (IsPortInUse(ex))
+            {
+                listener.Close();
+                listener = null;
+            }
+            catch
+            {
+                listener.Close();
+                throw;
+            }
         }
 
+        if (listener == null)
+            throw new InvalidOperationException($"No available JSON-RPC port at or above {options.Port}.");
+
         _listener = listener;
-        _cts = new CancellationTokenSource();
-        _listenTask = Task.Run(() => ListenLoopAsync(listener, _cts.Token));
-        TWXProxy.Core.GlobalModules.DebugLog($"[MTC.JsonRpc] listening on {options.Endpoint}\n");
+        _options = boundOptions;
+        var cts = new CancellationTokenSource();
+        _cts = cts;
+        CancellationToken token = cts.Token;
+        _listenTask = Task.Run(() => ListenLoopAsync(listener, token));
+        TWXProxy.Core.GlobalModules.DebugLog($"[MTC.JsonRpc] listening on {boundOptions.Endpoint}\n");
     }
+
+    private static bool IsPortInUse(HttpListenerException ex)
+        => ex.ErrorCode is 48 or 98 or 10048 or 183 ||
+           ex.Message.Contains("Address already in use", StringComparison.OrdinalIgnoreCase) ||
+           ex.Message.Contains("conflicts with an existing registration", StringComparison.OrdinalIgnoreCase);
+
+    private static MtcJsonRpcServerOptions CopyWithPort(MtcJsonRpcServerOptions options, int port)
+        => new()
+        {
+            Enabled = options.Enabled,
+            BindAddress = options.BindAddress,
+            Port = port,
+            AuthToken = options.AuthToken,
+            ApprovalLevel = options.ApprovalLevel,
+        };
 
     private void StopUnderLock()
     {
@@ -141,6 +201,8 @@ internal sealed class MtcJsonRpcServer : IDisposable
         try { listener?.Stop(); } catch { }
         try { listener?.Close(); } catch { }
         cts?.Dispose();
+        if (listener != null)
+            TWXProxy.Core.GlobalModules.DebugLog($"[MTC.JsonRpc] stopped listener on {_options.Endpoint}\n");
 
         foreach (MtcRpcWebSocketClient client in _clients.Values.ToArray())
             client.Dispose();
@@ -396,6 +458,28 @@ internal sealed class MtcJsonRpcServer : IDisposable
             case "mtc.listScripts":
                 return await _bridge.ListScriptsAsync().ConfigureAwait(false);
 
+            case "mtc.getPort":
+            {
+                string gameName = ReadString(parameters, "gameName", required: true);
+                int sector = ReadInt(parameters, "sector", 0, 1, int.MaxValue);
+                if (_bridge.GetPortAsync == null)
+                    throw new MtcRpcException(-32601, "Direct port access is unavailable.");
+                return await _bridge.GetPortAsync(gameName, sector).ConfigureAwait(false);
+            }
+
+            case "mtc.updatePort":
+            {
+                var request = MtcRpcPortUpdate.Parse(parameters);
+                if (_bridge.GetPortAsync == null || _bridge.UpdatePortAsync == null)
+                    throw new MtcRpcException(-32601, "Direct port updates are unavailable.");
+                var target = await _bridge.GetPortAsync(request.GameName, request.Sector).ConfigureAwait(false);
+                request.ExpectedBuildTime ??= target.BuildTime;
+                if (target.BuildTime != request.ExpectedBuildTime)
+                    throw new MtcRpcException(-32005, "Port construction time no longer matches expectedBuildTime.");
+                await EnsureActionAllowedAsync("Update port database", $"{request.GameName}\nSector {request.Sector}: buildTime {target.BuildTime} -> {request.BuildTime}").ConfigureAwait(false);
+                return await _bridge.UpdatePortAsync(request).ConfigureAwait(false);
+            }
+
             case "mtc.getDebugSettings":
                 return await _bridge.GetDebugSettingsAsync(TryReadString(parameters, "gameName")).ConfigureAwait(false);
 
@@ -499,7 +583,9 @@ internal sealed class MtcJsonRpcServer : IDisposable
             endpoint = options.Endpoint,
             actionApprovalLevel = MtcRpcApprovalLevels.ToPreferenceValue(options.ApprovalLevel),
             eventSequence = true,
+            scriptStoppedEvents = true,
             debugSettings = MtcRpcDebugSettings.Names,
+            writablePortFields = new[] { "buildTime" },
             methods = new[]
             {
                 "rpc.discover",
@@ -509,6 +595,8 @@ internal sealed class MtcJsonRpcServer : IDisposable
                 "mtc.getRecentEvents",
                 "mtc.querySector",
                 "mtc.getSector",
+                "mtc.getPort",
+                "mtc.updatePort",
                 "mtc.listScripts",
                 "mtc.getDebugSettings",
                 "mtc.setDebugSettings",
@@ -551,6 +639,25 @@ internal sealed class MtcJsonRpcServer : IDisposable
     public void PublishGameAgentEvent(GameAgentEvent evt)
         => OnGameAgentEventRecorded(evt);
 
+    internal void PublishScriptStopped(string gameName, TWXProxy.Core.ScriptStoppedEventArgs stopped)
+    {
+        if (!HasSubscribedClients)
+            return;
+
+        OnGameAgentEventRecorded(new GameAgentEvent
+        {
+            GameName = gameName,
+            Kind = GameAgentEventKind.ScriptStopped,
+            Metadata = new Dictionary<string, string>
+            {
+                ["eventType"] = "scriptStopped",
+                ["name"] = string.IsNullOrEmpty(stopped.Name) ? Path.GetFileName(stopped.Reference) : stopped.Name,
+                ["reference"] = stopped.Reference,
+                ["isSystemScript"] = stopped.IsSystemScript ? "true" : "false",
+                ["isBot"] = stopped.IsBot ? "true" : "false",
+            },
+        });
+    }
 
     private static JsonRpcResponseObject ErrorResponse(object? id, int code, string message, object? data)
         => new()
@@ -675,6 +782,8 @@ internal sealed class MtcJsonRpcServer : IDisposable
             if (_disposed)
                 return;
             _disposed = true;
+            _recoveryTimer?.Dispose();
+            _recoveryTimer = null;
             StopUnderLock();
         }
     }
@@ -683,7 +792,7 @@ internal sealed class MtcJsonRpcServer : IDisposable
     {
         private readonly MtcJsonRpcServer _server;
         private readonly WebSocket _socket;
-        private readonly Channel<string> _sendQueue = Channel.CreateBounded<string>(
+        private readonly Channel<object> _sendQueue = Channel.CreateBounded<object>(
             new BoundedChannelOptions(SendQueueLimit)
             {
                 FullMode = BoundedChannelFullMode.DropOldest,
@@ -691,7 +800,8 @@ internal sealed class MtcJsonRpcServer : IDisposable
                 SingleWriter = false,
             });
 
-        private bool _disposed;
+        private volatile bool _disposed;
+        private volatile bool _subscribed;
 
         public MtcRpcWebSocketClient(MtcJsonRpcServer server, WebSocket socket)
         {
@@ -700,7 +810,11 @@ internal sealed class MtcJsonRpcServer : IDisposable
         }
 
         public Guid Id { get; } = Guid.NewGuid();
-        public bool Subscribed { get; set; }
+        public bool Subscribed
+        {
+            get => _subscribed;
+            set => _subscribed = value;
+        }
 
         public async Task RunAsync(CancellationToken cancellationToken)
         {
@@ -718,19 +832,23 @@ internal sealed class MtcJsonRpcServer : IDisposable
 
         public void EnqueueEvent(GameAgentEvent evt)
         {
-            if (!Subscribed || _disposed)
-                return;
-
-            var notification = new
+            lock (_eventSync)
             {
-                jsonrpc = "2.0",
-                method = "mtc.event",
-                sequence = Interlocked.Increment(ref _eventSequence),
-                @params = evt,
-            };
-            _sendQueue.Writer.TryWrite(JsonSerializer.Serialize(notification, JsonOptions));
+                if (!Subscribed || _disposed)
+                    return;
+
+                var notification = new
+                {
+                    jsonrpc = "2.0",
+                    method = "mtc.event",
+                    sequence = ++_eventSequence,
+                    @params = evt,
+                };
+                _sendQueue.Writer.TryWrite(notification);
+            }
         }
 
+        private readonly object _eventSync = new();
         private long _eventSequence;
 
         private async Task ReceiveLoopAsync(CancellationToken cancellationToken)
@@ -765,12 +883,15 @@ internal sealed class MtcJsonRpcServer : IDisposable
 
         private async Task SendLoopAsync(CancellationToken cancellationToken)
         {
-            await foreach (string message in _sendQueue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (object message in _sendQueue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
                 if (_socket.State != WebSocketState.Open)
                     break;
 
-                byte[] bytes = Encoding.UTF8.GetBytes(message);
+                // Keep serialization off the game receive path.
+                byte[] bytes = message is string response
+                    ? Encoding.UTF8.GetBytes(response)
+                    : JsonSerializer.SerializeToUtf8Bytes(message, JsonOptions);
                 await _socket.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
             }
         }

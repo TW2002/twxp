@@ -1,0 +1,18 @@
+{
+  "nav-1": "{\n  \"command\": \"twarp\",\n  \"args\": \"642 p\",\n  \"targetKind\": \"sector\",\n  \"targets\": [\n    642\n  ],\n  \"question\": null\n}",
+  "nav-2": "{\n  \"command\": \"mow\",\n  \"args\": \"812 personal back\",\n  \"targetKind\": \"none\",\n  \"targets\": [],\n  \"question\": null\n}",
+  "nav-3": "{\n  \"command\": \"pwarp\",\n  \"args\": \"719\",\n  \"targetKind\": \"none\",\n  \"targets\": [],\n  \"question\": null\n}",
+  "nav-4": "{\n \"command\": \"twarp\",\n \"args\": null,\n \"targetKind\": \"sector\",\n \"targets\": [],\n \"question\": \"Which sector should I twarp to?\"\n}",
+  "res-1": "{\n  \"command\": \"buy\",\n  \"args\": \"equip best 4 under200\",\n  \"targetKind\": \"none\",\n  \"targets\": [],\n  \"question\": null\n}",
+  "res-2": "{\n  \"command\": \"buy\",\n  \"args\": \"fuel speed 7\",\n  \"targetKind\": \"none\",\n  \"targets\": [],\n  \"question\": null\n}",
+  "res-3": "{\n  \"command\": \"buy\",\n  \"args\": \"fig 200 dump\",\n  \"targetKind\": \"none\",\n  \"targets\": [],\n  \"question\": null\n}",
+  "res-4": "{\n  \"command\": \"buy\",\n  \"args\": null,\n  \"targetKind\": \"none\",\n  \"targets\": [],\n  \"question\": \"Which commodity (fuel, organics, or equipment) should be purchased?\"\n}",
+  "planet-1": "{\n  \"command\": \"colo\",\n  \"args\": \"s 3 51 70 104 219 301\",\n  \"targetKind\": \"planet\",\n  \"targets\": [51, 70, 104, 219, 301],\n  \"question\": null\n}",
+  "planet-2": "{\n  \"command\": \"pimp\",\n  \"args\": \"all\",\n  \"targetKind\": \"none\",\n  \"targets\": [],\n  \"question\": null\n}",
+  "planet-3": "{\n  \"command\": \"list\",\n  \"args\": null,\n  \"targetKind\": \"none\",\n  \"targets\": [],\n  \"question\": \"Which sector(s) should be surveyed? Please provide the sector ID(s) or a file containing the sector IDs to use as arguments for the 'list' command.\"\n}",
+  "planet-4": "{\n \"command\": \"colo\",\n \"args\": null,\n \"targetKind\": \"planet\",\n \"targets\": null,\n \"question\": \"Which five planets (by ID) should be colonized, and what mode (r/s/m/t/p) and any specific parameters (like cycles, min colonists, delay, or jump sector) should be used for each?\"\n}",
+  "port-1": "{\n  \"command\": \"makeports\",\n  \"args\": \"type:sbb file:rim.list checkprods p\",\n  \"targetKind\": \"none\",\n  \"targets\": [],\n  \"question\": null\n}",
+  "port-2": "{\n \"command\": \"makeports\",\n \"args\": \"file:pairs.list names:port-names.list type:sbs pairs\",\n \"targetKind\": \"none\",\n \"targets\": [],\n \"question\": null\n}",
+  "port-3": "{\n  \"command\": \"makeports\",\n  \"args\": null,\n  \"targetKind\": \"none\",\n  \"targets\": [],\n  \"question\": \"You mentioned sectors 531 and 748, but the `makeports` command requires a sector list file (e.g., `file:sectors.txt`) to specify the target sectors. Please provide the filename containing the sector list, or clarify if you intended to use a different command.\"\n}",
+  "port-4": "{\n \"command\": \"makeports\",\n \"args\": null,\n \"targetKind\": \"none\",\n \"targets\": [],\n \"question\": \"Please provide the file path for the sector list, the port type (e.g., sbb), and whether to use port pairs.\"\n}"
+}

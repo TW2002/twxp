@@ -706,6 +706,7 @@ public partial class MainWindow
 
         if (IsLiveMtcTabActive())
         {
+            RefreshGameAgentSurface();
             Title = string.IsNullOrWhiteSpace(gameName)
                 ? BaseWindowTitle
                 : $"{BaseWindowTitle} [{gameName}]";

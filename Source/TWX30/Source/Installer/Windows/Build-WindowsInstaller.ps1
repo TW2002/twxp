@@ -80,9 +80,13 @@ New-Item -ItemType Directory -Force -Path $mombotPayload | Out-Null
 Get-ChildItem -LiteralPath $mombotReleaseSourcePath -Force | Copy-Item -Destination $mombotPayload -Recurse -Force
 
 Write-Host "==> Staging TWXDB Assistant payload"
-$twxdbPayload = Join-Path $programDirPayload 'tools\twxdb-assistant'
-New-Item -ItemType Directory -Force -Path $twxdbPayload | Out-Null
-Get-ChildItem -LiteralPath $twxdbSource -Force | Copy-Item -Destination $twxdbPayload -Recurse -Force
+$twxdbPayload = Join-Path $programDirPayload 'bin\twxdb-assistant'
+$modelsPayload = Join-Path $programDirPayload 'models'
+New-Item -ItemType Directory -Force -Path $twxdbPayload, $modelsPayload | Out-Null
+Get-ChildItem -LiteralPath $twxdbSource -Force |
+    Where-Object { $_.Name -notin @('model', 'manifest.json') } |
+    Copy-Item -Destination $twxdbPayload -Recurse -Force
+Copy-Item -LiteralPath (Join-Path $twxdbSource 'model\twxdb-assistant-q4_k_m.gguf') -Destination $modelsPayload
 
 Write-Host "==> Publishing MTC ($rid) - single-file self-contained"
 Invoke-DotNetPublish -Arguments @(
@@ -169,6 +173,9 @@ dotnet build $wixProject `
     -p:EnableSourceControlManagerQueries=false `
     -p:ContinuousIntegrationBuild=false `
     -p:SuppressValidation=true
+if ($LASTEXITCODE -ne 0) {
+    throw "Installer build failed for $Architecture."
+}
 
 $builtMsi = Join-Path $scriptRoot "bin\$Configuration\$Architecture\TWXProxy-$Architecture.msi"
 $finalMsi = Join-Path $outputRoot "TWXProxy-$Architecture.msi"

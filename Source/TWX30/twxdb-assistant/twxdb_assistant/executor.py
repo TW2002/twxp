@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from collections import Counter, deque
 from pathlib import Path
 from typing import Any, Iterable
@@ -77,6 +78,11 @@ def _coerce_pair(actual: Any, expected: Any) -> tuple[Any, Any]:
         if str(expected).strip().lower() not in {'true','false','1','0'}:raise PlanError('Boolean filters require true or false')
         return actual, _truthy(expected)
     if isinstance(actual, (int, float)) and not isinstance(actual, bool):
+        if isinstance(actual, int) and not isinstance(expected, float):
+            try:
+                return actual, int(expected)
+            except (TypeError, ValueError):
+                pass
         try:
             return actual, float(expected)
         except (TypeError, ValueError):
@@ -240,7 +246,8 @@ def _project(row: dict[str, Any], fields: list[str]) -> dict[str, Any]:
     return {field: _field(row, field) for field in fields}
 
 
-def _execute_query(plan: dict[str, Any], db: dict[str, Any], helper: Any, *, unbounded: bool = False) -> dict[str, Any]:
+def _execute_query(plan: dict[str, Any], db: dict[str, Any], helper: Any, *, unbounded: bool = False,
+                   trader_name: str = '', corp: int = 0) -> dict[str, Any]:
     entity = str(plan.get("entity", "sectors")).lower()
     if entity not in ALLOWED_ENTITIES:
         raise PlanError(f"Unsupported entity: {entity}")
@@ -261,16 +268,34 @@ def _execute_query(plan: dict[str, Any], db: dict[str, Any], helper: Any, *, unb
         if key in plan:plan[key]=column(plan[key])
     rows = _apply_source_list(rows, plan)
     rows = [row for row in rows if _matches_all(row, plan.get("where", []))]
-    sector_rows = {row["sector"]: row for row in helper.item_rows(db, "sectors")}
+    if entity == 'fighters' and plan.get('with_planet') is True:
+        rows = [row for row in rows if db['planets_by_sector'].get(row['sector'])]
+    ownership = plan.get('ownership', 'any')
+    if ownership not in ('any', 'mine', 'personal', 'corp') or ('ownership' in plan and entity != 'fighters'):
+        raise PlanError('Select a valid ownership scope for the fighter records.')
+    ownership_context_incomplete = False
+    if ownership != 'any':
+        identity = trader_name.strip().casefold()
+        matching = []
+        for row in rows:
+            owner = row['owner'].strip().casefold()
+            if _matches_ownership(owner, ownership, identity, corp):
+                matching.append(row)
+            elif owner and not owner.endswith('[inferred]') and not _matches_ownership(owner, 'mine', '', 0):
+                missing_trader = ownership in ('mine', 'personal') and not identity and not owner.endswith(']')
+                missing_corp = ownership in ('mine', 'corp') and corp == 0 and bool(CORP_OWNER.search(owner))
+                ownership_context_incomplete |= missing_trader or missing_corp
+        rows = matching
     neighbor=plan.get('neighbor')
     if neighbor:
+        sector_rows = {row["sector"]: row for row in helper.item_rows(db, "sectors")}
         neighbor=dict(neighbor);sector_schema=fields_for('sectors',sector_rows.values());conditions=[]
         for condition in neighbor.get('where',[]):
             name=field_name('sectors',condition.get('field',''))
             if not valid_field(name,sector_schema):raise PlanError(f'Unknown neighbor sector field: {name}')
             conditions.append(dict(condition,field=name))
         neighbor['where']=conditions
-    rows = _apply_neighbor_filter(rows, sector_rows, neighbor)
+        rows = _apply_neighbor_filter(rows, sector_rows, neighbor)
 
     sort_fields = plan.get("sort", [])
     if sort_fields:
@@ -281,10 +306,13 @@ def _execute_query(plan: dict[str, Any], db: dict[str, Any], helper: Any, *, unb
     unknown_count=0
     if aggregate == "count":
         value: Any = len(rows)
+    elif aggregate == "grid_count" and entity == "sectors":
+        marked = sum(str(row.get('figsec')).strip() == '1' for row in rows)
+        value = {'marked': marked, 'unmarked': db['header']['sectors'] - marked}
     elif aggregate == "sum":
         field = str(plan.get("aggregate_field", "fighter_qty"))
         values=[_field(row,field) for row in rows]
-        sentinel=entity=='planets' and field in {'level','fighters','fuel','org','equ','fuel_colonists','org_colonists','equ_colonists','construction_days'}
+        sentinel=entity=='planets' and field in {'level','fighters','fuel','org','equ','fuel_colonists','org_colonists','equ_colonists','treasury','construction_days'}
         known=[v for v in values if v is not None and not (sentinel and v==-1)]
         unknown_count=len(values)-len(known)
         if any(not isinstance(v,(int,float)) or isinstance(v,bool) for v in known):raise PlanError('Sum requires a numeric field')
@@ -303,6 +331,7 @@ def _execute_query(plan: dict[str, Any], db: dict[str, Any], helper: Any, *, unb
     else:
         raise PlanError(f"Unsupported aggregate: {aggregate}")
     result={"game": plan["game"], "op": "query", "entity": entity, "count": len(value) if isinstance(value,list) else len(rows), "result": value}
+    if ownership_context_incomplete:result['ownership_context_incomplete']=True
     if aggregate=='sum':result.update(unknown_count=unknown_count,complete=unknown_count==0)
     if aggregate=='rows':
         result.update(total_count=total_count,offset=offset,has_more=offset+len(value)<total_count,next_offset=offset+len(value) if offset+len(value)<total_count else None)
@@ -364,7 +393,90 @@ def _execute_path(plan: dict[str, Any], db: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def execute_plan(plan: str | dict[str, Any], *, unbounded: bool = False) -> dict[str, Any]:
+CORP_OWNER = re.compile(r'(?:^|\s)\[([0-9]+)\]$')
+
+
+def _matches_ownership(owner: str, ownership: str, trader_name: str, corp: int) -> bool:
+    owner = owner.strip().casefold()
+    if not owner or owner.endswith('[inferred]'):
+        return False
+    personal = owner == 'yours' or (bool(trader_name) and owner == trader_name)
+    corp_match = CORP_OWNER.search(owner) if corp > 0 else None
+    corporate = owner in {'belong to your corp', 'belongs to your corp', 'your corp'} or (
+        corp_match is not None and int(corp_match[1]) == corp
+    )
+    return (ownership in {'mine', 'personal'} and personal) or (ownership in {'mine', 'corp'} and corporate)
+
+
+def _execute_planet_sectors(plan: dict[str, Any], db: dict[str, Any], helper: Any, *, trader_name: str,
+                            corp: int, unbounded: bool) -> dict[str, Any]:
+    minimum = plan.get('minimum')
+    ownership = plan.get('ownership')
+    if type(minimum) is not int or minimum < 1 or ownership not in ('any', 'mine', 'personal', 'corp'):
+        raise PlanError('Specify a positive minimum planet count and an ownership scope.')
+    trader_name = trader_name.strip().casefold()
+    figged_only = plan.get('figged_only') is True
+    count_only = plan.get('count_only') is True
+    counts = []
+    for sector, planets in db['planets_by_sector'].items():
+        if figged_only and not _truthy(helper.get_var(db['sectors'].get(sector, {'vars': {}}), 'FIGSEC')):
+            continue
+        total = len(planets) if ownership == 'any' else sum(
+            _matches_ownership(planet['owner'], ownership, trader_name, corp) for planet in planets
+        )
+        if total >= minimum:
+            counts.append({'sector': sector, 'planet_count': total})
+    counts.sort(key=lambda row: row['sector'])
+    offset = max(0, int(plan.get('offset', 0)))
+    limit = len(counts) if unbounded else min(5000, max(1, int(plan.get('limit', 100))))
+    rows = counts[offset:offset + limit]
+    has_more = offset + len(rows) < len(counts)
+    return {
+        'game': plan['game'], 'op': 'planet_sectors', 'entity': 'sectors',
+        'minimum': minimum, 'ownership': ownership, 'figged_only': figged_only,
+        'count': len(counts) if count_only else len(rows),
+        'ownership_context_incomplete': (ownership in ('mine', 'personal') and not trader_name)
+                                        or (ownership in ('mine', 'corp') and corp == 0),
+        'total_count': len(counts), 'offset': offset, 'has_more': has_more and not count_only,
+        'next_offset': offset + len(rows) if has_more and not count_only else None,
+        'result': len(counts) if count_only else rows,
+    }
+
+
+PORT_UPGRADE_CAPACITY_THRESHOLD = 10_000
+
+
+def _execute_upgraded_ports(plan: dict[str, Any], db: dict[str, Any], *, unbounded: bool) -> dict[str, Any]:
+    products = {'fuel': 0, 'org': 1, 'equ': 2}
+    product = plan.get('product')
+    minimum = plan.get('minimum', PORT_UPGRADE_CAPACITY_THRESHOLD)
+    if type(minimum) is not int or minimum <= 0:
+        raise PlanError('Port capacity threshold must be a positive integer.')
+    if product is not None and (product not in products or type(plan.get('buy')) is not bool):
+        raise PlanError('Select a valid port commodity and market direction.')
+    indices = range(3) if product is None else (products[product],)
+    matched = []
+    unknown = 0
+    for number, sector in db['sectors'].items():
+        port = sector['port']
+        if not port or port['dead'] or port['build'] or not 1 <= port['class'] <= 8:
+            continue
+        if product is not None and port['buy'][products[product]] != plan['buy']:
+            continue
+        observations = [(port['amount'][i], port['pct'][i]) for i in indices]
+        estimates = [amount * 100 // pct if 0 < pct <= 100 else amount for amount, pct in observations]
+        if any(capacity >= minimum for capacity in estimates):
+            matched.append(number)
+        elif any(not 0 < pct <= 100 for _, pct in observations):
+            unknown += 1
+    count = len(matched)
+    result = sorted(matched)[:count if unbounded else 100] if plan.get('list') else count
+    return {'op': 'upgraded_ports', 'result': result, 'count': count, 'unknown_count': unknown,
+            'capacity_threshold': minimum}
+
+
+def execute_plan(plan: str | dict[str, Any], *, unbounded: bool = False,
+                 trader_name: str = '', corp: int = 0) -> dict[str, Any]:
     plan = _as_plan(plan)
     op = str(plan.get("op", "query")).lower()
     if op == "unsupported":
@@ -379,11 +491,16 @@ def execute_plan(plan: str | dict[str, Any], *, unbounded: bool = False) -> dict
     helper = _load_helper()
     db = helper.load_xdb(xdb)
     if op == "query":
-        result = _execute_query(plan, db, helper, unbounded=unbounded)
+        result = _execute_query(plan, db, helper, unbounded=unbounded, trader_name=trader_name, corp=corp)
     elif op == "path":
         result = _execute_path(plan, db)
+    elif op == "planet_sectors":
+        result = _execute_planet_sectors(plan, db, helper, trader_name=trader_name, corp=corp, unbounded=unbounded)
+    elif op == "upgraded_ports":
+        result = _execute_upgraded_ports(plan, db, unbounded=unbounded)
     else:
         raise PlanError(f"Unsupported operation: {op}")
+    result["game"] = game
     result["xdb_mtime"] = db["mtime_iso"]
     return result
 

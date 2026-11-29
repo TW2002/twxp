@@ -31,6 +31,7 @@ public partial class MainWindow
     private static readonly TimeSpan TerminalCatchUpDisplayDrainDelay = TimeSpan.Zero;
     private static readonly TimeSpan TerminalActiveDisplayDrainMinInterval = TimeSpan.FromMilliseconds(8);
     private static readonly TimeSpan TerminalCatchUpDisplayDrainMinInterval = TimeSpan.FromMilliseconds(4);
+    private static readonly TimeSpan TerminalInactiveDisplayDrainMinInterval = TimeSpan.FromMilliseconds(12);
     private static readonly TimeSpan SessionLogDrainDelay = TimeSpan.FromMilliseconds(150);
     private const int ActiveDisplayDrainChunkLimit = 2048;
     private const int ActiveDisplayDrainByteLimit = 2 * 1024 * 1024;
@@ -40,6 +41,7 @@ public partial class MainWindow
     private const int CatchUpDisplayDrainChunkLimit = 4096;
     private const int CatchUpDisplayDrainByteLimit = 4 * 1024 * 1024;
     private const double CatchUpDisplayDrainMilliseconds = 8;
+    private const double InactiveDisplayDrainMilliseconds = 4;
     private const int InactiveVisualSnapshotMaxBytes = 512 * 1024;
 
     private MtcTabPrototype? ResolveTerminalOwner(MtcTabPrototype? owner)
@@ -52,45 +54,19 @@ public partial class MainWindow
     private void SetTerminalLivePaused(bool paused)
     {
         var owner = ResolveCurrentMtcTabContext();
-        if (_gameInstance == null)
-        {
-            _terminalLivePaused = paused;
-            if (owner is not null)
-                owner.TerminalLivePaused = _terminalLivePaused;
-            if (paused)
-                ClearPendingTerminalOutputBacklog(owner);
-            else
-                ClearPausedTerminalChunks(owner);
-            UpdateTerminalLiveSelector();
-            return;
-        }
-
-        Core.ClientType targetType = paused ? Core.ClientType.Deaf : Core.ClientType.Standard;
         _terminalLivePaused = paused;
         if (owner is not null)
-            owner.TerminalLivePaused = _terminalLivePaused;
-        if (paused)
-            ClearPendingTerminalOutputBacklog(owner);
-        else
-            ClearPausedTerminalChunks(owner);
-
-        if (_gameInstance.GetClientType(EmbeddedLocalClientIndex) == targetType)
         {
-            SyncEmbeddedTerminalClientType(targetType);
-            return;
+            lock (owner.DisplayIngressSync)
+            {
+                if (paused)
+                    ClearPendingTerminalDisplayBacklog(owner);
+                else
+                    owner.Parser.ResetState();
+                owner.TerminalLivePaused = paused;
+            }
         }
-
-        _gameInstance.SetClientType(EmbeddedLocalClientIndex, targetType);
-    }
-
-    private void ApplyEmbeddedTerminalOutputMode()
-    {
-        if (_gameInstance == null)
-            return;
-
-        _gameInstance.SetClientType(
-            EmbeddedLocalClientIndex,
-            _terminalLivePaused ? Core.ClientType.Deaf : Core.ClientType.Standard);
+        UpdateTerminalLiveSelector();
     }
 
     private bool IsEmbeddedTerminalClientDeaf()
@@ -116,28 +92,9 @@ public partial class MainWindow
 
     private void SyncEmbeddedTerminalClientType(Core.ClientType clientType)
     {
-        var owner = ResolveCurrentMtcTabContext();
-        _terminalLivePaused = clientType == Core.ClientType.Deaf;
-        if (owner is not null)
-            owner.TerminalLivePaused = _terminalLivePaused;
-
-        if (_terminalLivePaused)
-        {
-            // Script-driven deafing can happen immediately after an ECHO.  Do
-            // not discard already queued display chunks here, or the progress
-            // line can disappear before the UI drain paints it.  Manual pause
-            // still clears the backlog in SetTerminalLivePaused before it
-            // changes the client type.
-            ClearPausedTerminalChunks(owner);
-            ClearPendingSessionLogChunks(owner);
-        }
-        else
-        {
-            ClearPausedTerminalChunks(owner);
+        SyncEmbeddedTerminalClientTypeStateOnly(ResolveCurrentMtcTabContext(), clientType);
+        if (clientType != Core.ClientType.Deaf)
             FlushDeferredPanelRefreshes();
-        }
-
-        UpdateTerminalLiveSelector();
     }
 
     private void SyncEmbeddedTerminalClientTypeStateOnly(MtcTabPrototype? owner, Core.ClientType clientType)
@@ -146,45 +103,21 @@ public partial class MainWindow
         if (owner is null)
             return;
 
-        bool paused = clientType == Core.ClientType.Deaf;
-        owner.TerminalLivePaused = paused;
-        if (paused)
-        {
-            ClearPausedTerminalChunks(owner);
+        // Explicit script DEAF still has its legacy behavior. It does not change
+        // the display-only pause or discard already queued display output.
+        ClearPausedTerminalChunks(owner);
+        if (clientType == Core.ClientType.Deaf)
             ClearPendingSessionLogChunks(owner);
-        }
-        else
-        {
-            ClearPausedTerminalChunks(owner);
-        }
     }
 
-    private void ClearPendingTerminalOutputBacklog()
-        => ClearPendingTerminalOutputBacklog(ResolveCurrentMtcTabContext());
-
-    private void ClearPendingTerminalOutputBacklog(MtcTabPrototype? owner)
+    // Caller holds DisplayIngressSync.
+    private static void ClearPendingTerminalDisplayBacklog(MtcTabPrototype owner)
     {
-        ClearPausedTerminalChunks(owner);
-        var displayQueue = owner?.PendingDisplayChunks ?? _pendingDisplayChunks;
-        while (displayQueue.TryDequeue(out PendingDisplayChunk pending))
-        {
-            if (owner is not null)
-                DecrementPendingDisplayBacklog(owner, pending.Bytes.Length);
-        }
-
-        if (owner is not null)
-        {
-            Interlocked.Exchange(ref owner.PendingDisplayChunkCount, 0);
-            Interlocked.Exchange(ref owner.PendingDisplayByteCount, 0);
-            ClearInactiveDisplaySnapshot(owner);
-        }
-
-        ResetTerminalDisplayArtifactFilterState(owner);
-        ClearPendingSessionLogChunks(owner);
-        if (owner is not null)
-            Interlocked.Exchange(ref owner.DisplayDrainScheduled, 0);
-        else
-            Interlocked.Exchange(ref _displayDrainScheduled, 0);
+        while (owner.PendingDisplayChunks.TryDequeue(out _)) { }
+        owner.InactiveDisplaySnapshotStart = 0;
+        owner.InactiveDisplaySnapshotLength = 0;
+        Interlocked.Exchange(ref owner.PendingDisplayChunkCount, 0);
+        Interlocked.Exchange(ref owner.PendingDisplayByteCount, 0);
     }
 
     private void EnqueueDisplayChunk(byte[] chunk, bool force = false)
@@ -202,94 +135,118 @@ public partial class MainWindow
         RecordMtcPerf(owner, "display.enqueue.chunks");
         RecordMtcPerf(owner, "display.enqueue.bytes", chunk.Length);
 
-        if (MtcPerfSwitches.DisableTerminalRendering)
+        lock (owner.DisplayIngressSync)
         {
-            RecordMtcSubsystemSkipped(owner, "terminal-render");
-            return;
-        }
+            // Record at ingress so pausing or trimming display output does not
+            // change the on-disk terminal recording.
+            owner.Parser.RawBytesObserved?.Invoke(chunk, 0, chunk.Length);
+            if (MtcPerfSwitches.DisableTerminalRendering)
+            {
+                RecordMtcSubsystemSkipped(owner, "terminal-render");
+                return;
+            }
+            if (owner.TerminalLivePaused && !force)
+            {
+                RecordMtcPerf(owner, "display.enqueue.paused_skipped");
+                return;
+            }
+            if (_appPrefs.ConserveMemory && !ShouldRenderMtcTabTerminal(owner))
+            {
+                RetainInactiveDisplaySnapshot(owner, chunk);
+                return;
+            }
 
-        bool terminalPaused = owner?.TerminalLivePaused ?? _terminalLivePaused;
-        if (terminalPaused && !force)
-        {
-            RecordMtcPerf(owner, "display.enqueue.paused_skipped");
-            return;
+            PromoteInactiveDisplaySnapshot(owner);
+            QueueDisplayChunk(owner, chunk);
         }
-
-        if (owner is not null && !ShouldRenderMtcTabTerminal(owner))
-        {
-            RecordMtcPerf(owner, "display.enqueue.inactive.chunks");
-            RecordMtcPerf(owner, "display.enqueue.inactive.bytes", chunk.Length);
-            RetainInactiveDisplaySnapshot(owner, chunk);
-            return;
-        }
-
-        if (owner is not null)
-        {
-            Interlocked.Increment(ref owner.PendingDisplayChunkCount);
-            Interlocked.Add(ref owner.PendingDisplayByteCount, chunk.Length);
-        }
-        (owner?.PendingDisplayChunks ?? _pendingDisplayChunks).Enqueue(new PendingDisplayChunk(chunk));
 
         ScheduleDisplayDrain(owner, TerminalActiveDisplayDrainDelay);
     }
 
+    private static void QueueDisplayChunk(MtcTabPrototype owner, byte[] chunk)
+    {
+        Interlocked.Increment(ref owner.PendingDisplayChunkCount);
+        Interlocked.Add(ref owner.PendingDisplayByteCount, chunk.Length);
+        owner.PendingDisplayChunks.Enqueue(new PendingDisplayChunk(chunk));
+    }
+
+    // Callers hold DisplayIngressSync so that a visibility change cannot reorder new bytes.
     private void RetainInactiveDisplaySnapshot(MtcTabPrototype owner, byte[] chunk)
     {
-        lock (owner.InactiveDisplaySnapshotSync)
-        {
-            if (owner.InactiveDisplaySnapshotBuffer.Length != InactiveVisualSnapshotMaxBytes)
-            {
-                owner.InactiveDisplaySnapshotBuffer = new byte[InactiveVisualSnapshotMaxBytes];
-                owner.InactiveDisplaySnapshotStart = 0;
-                owner.InactiveDisplaySnapshotLength = 0;
-            }
+        byte[] ring = owner.InactiveDisplaySnapshotBuffer;
+        if (ring.Length != InactiveVisualSnapshotMaxBytes)
+            ring = owner.InactiveDisplaySnapshotBuffer = new byte[InactiveVisualSnapshotMaxBytes];
 
-            int copyLength = Math.Min(chunk.Length, InactiveVisualSnapshotMaxBytes);
-            int sourceOffset = chunk.Length - copyLength;
-            if (chunk.Length > copyLength)
+        int copyLength = Math.Min(chunk.Length, ring.Length);
+        int sourceOffset = chunk.Length - copyLength;
+        if (chunk.Length > ring.Length)
+        {
+            owner.InactiveDisplaySnapshotStart = 0;
+            owner.InactiveDisplaySnapshotLength = 0;
+        }
+        int dropped = Math.Max(0, owner.InactiveDisplaySnapshotLength + copyLength - ring.Length);
+        owner.InactiveDisplaySnapshotStart = (owner.InactiveDisplaySnapshotStart + dropped) % ring.Length;
+        owner.InactiveDisplaySnapshotLength -= dropped;
+        int writeOffset = (owner.InactiveDisplaySnapshotStart + owner.InactiveDisplaySnapshotLength) % ring.Length;
+        int first = Math.Min(copyLength, ring.Length - writeOffset);
+        Buffer.BlockCopy(chunk, sourceOffset, ring, writeOffset, first);
+        if (first < copyLength)
+            Buffer.BlockCopy(chunk, sourceOffset + first, ring, 0, copyLength - first);
+        owner.InactiveDisplaySnapshotLength += copyLength;
+        RecordMtcPerf(owner, "display.inactive.snapshot.bytes", chunk.Length);
+        if (dropped > 0 || sourceOffset > 0)
+            RecordMtcPerf(owner, "display.inactive.snapshot.trim_bytes", dropped + sourceOffset);
+    }
+
+    // Callers hold DisplayIngressSync; queued chunks always precede the snapshot.
+    private static void PromoteInactiveDisplaySnapshot(MtcTabPrototype owner)
+    {
+        int length = owner.InactiveDisplaySnapshotLength;
+        if (length == 0)
+            return;
+
+        byte[] ring = owner.InactiveDisplaySnapshotBuffer;
+        var snapshot = new byte[length];
+        int first = Math.Min(length, ring.Length - owner.InactiveDisplaySnapshotStart);
+        Buffer.BlockCopy(ring, owner.InactiveDisplaySnapshotStart, snapshot, 0, first);
+        if (first < length)
+            Buffer.BlockCopy(ring, 0, snapshot, first, length - first);
+        owner.InactiveDisplaySnapshotStart = 0;
+        owner.InactiveDisplaySnapshotLength = 0;
+        QueueDisplayChunk(owner, snapshot);
+    }
+
+    private bool SetDeckConsoleVisibility(MtcTabPrototype owner, bool visible)
+    {
+        bool wasVisible;
+        lock (owner.DisplayIngressSync)
+        {
+            wasVisible = Volatile.Read(ref owner.DeckConsoleVisible) != 0;
+            if (visible && !wasVisible)
+                PromoteInactiveDisplaySnapshot(owner);
+            Interlocked.Exchange(ref owner.DeckConsoleVisible, visible ? 1 : 0);
+        }
+        if (visible && !wasVisible)
+            SchedulePendingDisplayOnActivation(owner);
+        return wasVisible;
+    }
+
+    private void ApplyConserveMemoryPreference()
+    {
+        foreach (MtcTabPrototype tab in _mtcTabs)
+        {
+            lock (tab.DisplayIngressSync)
             {
-                RecordMtcPerf(owner, "display.enqueue.inactive.trim_oversized");
-                RecordMtcPerf(owner, "display.enqueue.inactive.trim_bytes", chunk.Length - copyLength);
-                owner.InactiveDisplaySnapshotStart = 0;
-                owner.InactiveDisplaySnapshotLength = 0;
-            }
-            else
-            {
-                int free = InactiveVisualSnapshotMaxBytes - owner.InactiveDisplaySnapshotLength;
-                if (copyLength > free)
+                if (!_appPrefs.ConserveMemory)
                 {
-                    int droppedBytes = copyLength - free;
-                    owner.InactiveDisplaySnapshotStart =
-                        (owner.InactiveDisplaySnapshotStart + droppedBytes) % InactiveVisualSnapshotMaxBytes;
-                    owner.InactiveDisplaySnapshotLength -= droppedBytes;
-                    RecordMtcPerf(owner, "display.enqueue.inactive.trim_bytes", droppedBytes);
+                    PromoteInactiveDisplaySnapshot(tab);
+                    tab.InactiveDisplaySnapshotBuffer = Array.Empty<byte>();
                 }
             }
 
-            int writeOffset =
-                (owner.InactiveDisplaySnapshotStart + owner.InactiveDisplaySnapshotLength) %
-                InactiveVisualSnapshotMaxBytes;
-            int firstCopyLength = Math.Min(copyLength, InactiveVisualSnapshotMaxBytes - writeOffset);
-            Buffer.BlockCopy(chunk, sourceOffset, owner.InactiveDisplaySnapshotBuffer, writeOffset, firstCopyLength);
-
-            int remaining = copyLength - firstCopyLength;
-            if (remaining > 0)
-            {
-                Buffer.BlockCopy(
-                    chunk,
-                    sourceOffset + firstCopyLength,
-                    owner.InactiveDisplaySnapshotBuffer,
-                    0,
-                    remaining);
-            }
-
-            owner.InactiveDisplaySnapshotLength += copyLength;
+            if (!tab.PendingDisplayChunks.IsEmpty)
+                ScheduleDisplayDrain(tab, TimeSpan.Zero);
         }
-
-        RecordMtcPerf(owner, "display.inactive.snapshot.chunks");
-        RecordMtcPerf(owner, "display.inactive.snapshot.bytes", chunk.Length);
-        RecordMtcPerf(owner, "display.inactive.snapshot.deferred");
-        Interlocked.Exchange(ref owner.InactiveDisplayDrainScheduled, 0);
     }
 
     private void ScheduleDisplayDrain(TimeSpan delay)
@@ -302,12 +259,6 @@ public partial class MainWindow
             return;
         MtcTabPrototype drainOwner = owner;
 
-        if (!ShouldRenderMtcTabTerminal(drainOwner))
-        {
-            RecordMtcPerf(drainOwner, "display.drain.inactive_deferred");
-            return;
-        }
-
         if (Interlocked.Exchange(ref drainOwner.DisplayDrainScheduled, 1) != 0)
             return;
 
@@ -316,7 +267,7 @@ public partial class MainWindow
             : delay;
 
         bool catchUp = IsDisplayDrainCatchUp(drainOwner);
-        DispatcherPriority priority = catchUp
+        DispatcherPriority priority = !ShouldRenderMtcTabTerminal(drainOwner) || catchUp
             ? DispatcherPriority.Background
             : DispatcherPriority.Render;
 
@@ -351,7 +302,9 @@ public partial class MainWindow
             return TimeSpan.Zero;
 
         TimeSpan elapsed = Stopwatch.GetElapsedTime(lastTicks);
-        TimeSpan minInterval = IsDisplayDrainCatchUp(owner)
+        TimeSpan minInterval = !ShouldRenderMtcTabTerminal(owner)
+            ? TerminalInactiveDisplayDrainMinInterval
+            : IsDisplayDrainCatchUp(owner)
             ? TerminalCatchUpDisplayDrainMinInterval
             : TerminalActiveDisplayDrainMinInterval;
 
@@ -363,14 +316,6 @@ public partial class MainWindow
 
     private void RunScheduledDisplayDrain(MtcTabPrototype owner, string source, long postedTicks)
     {
-        if (!ShouldRenderMtcTabTerminal(owner))
-        {
-            RecordMtcPerf(owner, $"{source}.inactive_skip");
-            owner.DisplayDrainTimer?.Stop();
-            Interlocked.Exchange(ref owner.DisplayDrainScheduled, 0);
-            return;
-        }
-
         RecordMtcUiRun(owner, source, postedTicks);
         ExecuteInMtcTabBackgroundContext(owner, () => DrainPendingDisplayChunks(owner));
     }
@@ -402,13 +347,6 @@ public partial class MainWindow
 
         var ownerTab = owner;
 
-        if (!ShouldRenderMtcTabTerminal(ownerTab))
-        {
-            RecordMtcPerf(ownerTab, "display.drain.inactive_deferred");
-            Interlocked.Exchange(ref ownerTab.DisplayDrainScheduled, 0);
-            return;
-        }
-
         if (!IsMtcTabBackgroundContext(ownerTab))
         {
             RecordMtcPerf(ownerTab, "display.drain.background_context_handoff");
@@ -421,15 +359,15 @@ public partial class MainWindow
         RecordMtcPerf(ownerTab, "display.drain.start");
         RecordMtcPerf(ownerTab, "display.drain.queued_start", queuedAtStart);
         bool catchUp = IsDisplayDrainCatchUp(ownerTab);
+        bool inactive = !ShouldRenderMtcTabTerminal(ownerTab);
         if (catchUp)
             RecordMtcPerf(ownerTab, "display.drain.catchup");
 
         int processed = DrainDisplayQueueToBuffer(
             ownerTab,
-            catchUp ? CatchUpDisplayDrainChunkLimit : ActiveDisplayDrainChunkLimit,
-            catchUp ? CatchUpDisplayDrainByteLimit : ActiveDisplayDrainByteLimit,
-            catchUp ? CatchUpDisplayDrainMilliseconds : ActiveDisplayDrainMilliseconds,
-            lockBuffer: false);
+            inactive || catchUp ? CatchUpDisplayDrainChunkLimit : ActiveDisplayDrainChunkLimit,
+            inactive || catchUp ? CatchUpDisplayDrainByteLimit : ActiveDisplayDrainByteLimit,
+            inactive ? InactiveDisplayDrainMilliseconds : catchUp ? CatchUpDisplayDrainMilliseconds : ActiveDisplayDrainMilliseconds);
         RecordMtcPerf(ownerTab, "display.drain.processed", processed);
         RecordMtcPerfDuration(ownerTab, "display.drain", started);
         Volatile.Write(ref ownerTab.LastDisplayDrainTicks, Stopwatch.GetTimestamp());
@@ -452,158 +390,17 @@ public partial class MainWindow
         Volatile.Read(ref owner.PendingDisplayChunkCount) >= CatchUpDisplayDrainThreshold ||
         Volatile.Read(ref owner.PendingDisplayByteCount) >= CatchUpDisplayDrainByteThreshold;
 
-    private void RenderPendingDisplaySnapshotOnActivation(MtcTabPrototype owner)
+    private void SchedulePendingDisplayOnActivation(MtcTabPrototype owner)
     {
-        CondensePendingDisplayChunksForInactiveTab(owner, "display.activation_condense");
-        DrainInactiveDisplaySnapshotToTerminalState(owner, "display.activation_snapshot");
-    }
-
-    private void CondensePendingDisplayChunksForInactiveTab(MtcTabPrototype? owner, string source)
-    {
-        owner = ResolveTerminalOwner(owner);
-        if (owner is null)
-            return;
-
-        int queuedChunks = Volatile.Read(ref owner.PendingDisplayChunkCount);
-        long queuedBytes = Volatile.Read(ref owner.PendingDisplayByteCount);
-        if (queuedChunks <= 0 && owner.PendingDisplayChunks.IsEmpty)
-        {
-            Interlocked.Exchange(ref owner.PendingDisplayChunkCount, 0);
-            Interlocked.Exchange(ref owner.PendingDisplayByteCount, 0);
-            Interlocked.Exchange(ref owner.DisplayDrainScheduled, 0);
-            Interlocked.Exchange(ref owner.InactiveDisplayDrainScheduled, 0);
-            return;
-        }
-
-        long started = Stopwatch.GetTimestamp();
-        int condensedChunks = 0;
-        long condensedBytes = 0;
-        while (owner.PendingDisplayChunks.TryDequeue(out PendingDisplayChunk pending))
-        {
-            DecrementPendingDisplayBacklog(owner, pending.Bytes.Length);
-            if (pending.Bytes.Length > 0)
-            {
-                RetainInactiveDisplaySnapshot(owner, pending.Bytes);
-                condensedBytes += pending.Bytes.Length;
-            }
-
-            condensedChunks++;
-        }
-
-        Interlocked.Exchange(ref owner.PendingDisplayChunkCount, 0);
-        Interlocked.Exchange(ref owner.PendingDisplayByteCount, 0);
-        Interlocked.Exchange(ref owner.DisplayDrainScheduled, 0);
-        Interlocked.Exchange(ref owner.InactiveDisplayDrainScheduled, 0);
-
-        RecordMtcPerf(owner, $"{source}.queued_chunks", queuedChunks);
-        RecordMtcPerf(owner, $"{source}.queued_bytes", queuedBytes);
-        RecordMtcPerf(owner, $"{source}.condensed_chunks", condensedChunks);
-        RecordMtcPerf(owner, $"{source}.condensed_bytes", condensedBytes);
-        RecordMtcPerfDuration(owner, source, started);
-    }
-
-    private void DrainInactiveDisplaySnapshotToTerminalState(MtcTabPrototype owner, string source)
-    {
-        byte[] snapshot = TakeInactiveDisplaySnapshot(owner);
-        if (snapshot.Length == 0)
-            return;
-
-        ExecuteInMtcTabBackgroundContext(owner, () =>
-        {
-            long started = Stopwatch.GetTimestamp();
-            lock (owner.TerminalBufferSync)
-            {
-                using (owner.Buffer.BeginUpdate())
-                {
-                    owner.Parser.Feed(snapshot, snapshot.Length);
-                }
-            }
-
-            RecordMtcPerf(owner, $"{source}.bytes", snapshot.Length);
-            RecordMtcPerfDuration(owner, source, started);
-        });
-    }
-
-    private byte[] TakeInactiveDisplaySnapshot(MtcTabPrototype owner)
-    {
-        lock (owner.InactiveDisplaySnapshotSync)
-        {
-            int length = owner.InactiveDisplaySnapshotLength;
-            if (length <= 0 || owner.InactiveDisplaySnapshotBuffer.Length == 0)
-                return Array.Empty<byte>();
-
-            var snapshot = new byte[length];
-            int firstCopyLength = Math.Min(length, owner.InactiveDisplaySnapshotBuffer.Length - owner.InactiveDisplaySnapshotStart);
-            Buffer.BlockCopy(
-                owner.InactiveDisplaySnapshotBuffer,
-                owner.InactiveDisplaySnapshotStart,
-                snapshot,
-                0,
-                firstCopyLength);
-
-            int remaining = length - firstCopyLength;
-            if (remaining > 0)
-                Buffer.BlockCopy(owner.InactiveDisplaySnapshotBuffer, 0, snapshot, firstCopyLength, remaining);
-
-            owner.InactiveDisplaySnapshotStart = 0;
-            owner.InactiveDisplaySnapshotLength = 0;
-            return snapshot;
-        }
-    }
-
-    private static void ClearInactiveDisplaySnapshot(MtcTabPrototype owner)
-    {
-        lock (owner.InactiveDisplaySnapshotSync)
-        {
-            owner.InactiveDisplaySnapshotStart = 0;
-            owner.InactiveDisplaySnapshotLength = 0;
-        }
-    }
-
-    private void DrainQueuedDisplayChunksToTerminalState(MtcTabPrototype owner, string source)
-    {
-        if (owner.PendingDisplayChunks.IsEmpty)
-        {
-            Interlocked.Exchange(ref owner.DisplayDrainScheduled, 0);
-            Interlocked.Exchange(ref owner.InactiveDisplayDrainScheduled, 0);
-            return;
-        }
-
-        ExecuteInMtcTabBackgroundContext(owner, () =>
-        {
-            long started = Stopwatch.GetTimestamp();
-            int queuedChunks = Volatile.Read(ref owner.PendingDisplayChunkCount);
-            long queuedBytes = Volatile.Read(ref owner.PendingDisplayByteCount);
-            int processedChunks = 0;
-            while (!owner.PendingDisplayChunks.IsEmpty)
-            {
-                int processed = DrainDisplayQueueToBuffer(
-                    owner,
-                    int.MaxValue,
-                    int.MaxValue,
-                    maxMillisecondsPerPass: 0,
-                    lockBuffer: true);
-                if (processed <= 0)
-                    break;
-                processedChunks += processed;
-            }
-
-            RecordMtcPerf(owner, $"{source}.queued_chunks", queuedChunks);
-            RecordMtcPerf(owner, $"{source}.queued_bytes", queuedBytes);
-            RecordMtcPerf(owner, $"{source}.processed", processedChunks);
-            RecordMtcPerfDuration(owner, source, started);
-        });
-
-        Interlocked.Exchange(ref owner.DisplayDrainScheduled, 0);
-        Interlocked.Exchange(ref owner.InactiveDisplayDrainScheduled, 0);
+        if (!owner.PendingDisplayChunks.IsEmpty)
+            ScheduleDisplayDrain(owner, TimeSpan.Zero);
     }
 
     private int DrainDisplayQueueToBuffer(
         MtcTabPrototype ownerTab,
         int maxChunksPerPass,
         int maxBytesPerPass,
-        double maxMillisecondsPerPass,
-        bool lockBuffer)
+        double maxMillisecondsPerPass)
     {
         int processedChunks = 0;
         int processedBytes = 0;
@@ -612,43 +409,30 @@ public partial class MainWindow
         var targetBuffer = ownerTab.Buffer;
         var targetParser = ownerTab.Parser;
 
-        void Drain()
+        using (targetBuffer.BeginUpdate())
         {
-            using (targetBuffer.BeginUpdate())
+            while (displayQueue.TryDequeue(out PendingDisplayChunk chunk))
             {
-                while (displayQueue.TryDequeue(out PendingDisplayChunk chunk))
+                DecrementPendingDisplayBacklog(ownerTab, chunk.Bytes.Length);
+
+                if (chunk.Bytes.Length > 0)
                 {
-                    DecrementPendingDisplayBacklog(ownerTab, chunk.Bytes.Length);
+                    targetParser.FeedVisualSnapshot(chunk.Bytes, chunk.Bytes.Length);
+                    processedBytes += chunk.Bytes.Length;
+                    RecordMtcPerf(ownerTab, "display.feed.bytes", chunk.Bytes.Length);
+                }
 
-                    if (chunk.Bytes.Length > 0)
-                    {
-                        targetParser.Feed(chunk.Bytes, chunk.Bytes.Length);
-                        processedBytes += chunk.Bytes.Length;
-                        RecordMtcPerf(ownerTab, "display.feed.bytes", chunk.Bytes.Length);
-                    }
+                processedChunks++;
 
-                    processedChunks++;
-
-                    if (!displayQueue.IsEmpty &&
-                        (processedChunks >= maxChunksPerPass ||
-                         processedBytes >= maxBytesPerPass ||
-                         (maxMillisecondsPerPass > 0 &&
-                          Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds >= maxMillisecondsPerPass)))
-                    {
-                        break;
-                    }
+                if (!displayQueue.IsEmpty &&
+                    (processedChunks >= maxChunksPerPass ||
+                     processedBytes >= maxBytesPerPass ||
+                     (maxMillisecondsPerPass > 0 &&
+                      Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds >= maxMillisecondsPerPass)))
+                {
+                    break;
                 }
             }
-        }
-
-        if (lockBuffer)
-        {
-            lock (ownerTab.TerminalBufferSync)
-                Drain();
-        }
-        else
-        {
-            Drain();
         }
 
         RecordMtcPerf(ownerTab, "display.feed.chunks", processedChunks);
@@ -854,30 +638,6 @@ public partial class MainWindow
 
             if (Interlocked.CompareExchange(ref ownerTab.PendingSessionLogChunkCount, current - 1, current) == current)
                 return;
-        }
-    }
-
-    private void ResetTerminalDisplayArtifactFilterState()
-        => ResetTerminalDisplayArtifactFilterState(ResolveCurrentMtcTabContext());
-
-    private void ResetTerminalDisplayArtifactFilterState(MtcTabPrototype? owner)
-    {
-        owner = ResolveTerminalOwner(owner);
-        if (owner is null)
-            return;
-
-        object sync = owner?.TerminalDisplayArtifactSync ?? _terminalDisplayArtifactSync;
-        lock (sync)
-        {
-            if (owner is not null)
-            {
-                owner.PendingTerminalSyncMarkerLeadByte = false;
-                owner.PendingTerminalSyncMarkerUtf8LeadByte = false;
-                return;
-            }
-
-            _pendingTerminalSyncMarkerLeadByte = false;
-            _pendingTerminalSyncMarkerUtf8LeadByte = false;
         }
     }
 

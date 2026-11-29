@@ -7,6 +7,7 @@ export COPY_EXTENDED_ATTRIBUTES_DISABLE=1
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BIN_ROOT="${REPO_ROOT}/bin"
+OUTPUT_DIR="${TWX30_PACKAGE_OUTPUT_DIR:-${BIN_ROOT}}"
 
 SIGNING_ENV_FILE="${TWX30_RELEASE_SIGNING_ENV:-${HOME}/.config/twx30/release-signing.env}"
 if [[ -f "$SIGNING_ENV_FILE" ]]; then
@@ -32,19 +33,17 @@ Builds macOS .pkg installers for:
   - osx-x64
 
 Each package is a macOS product installer with selectable choices:
-  - Mayhem Tradewars Client
+  - Mayhem Tradewars Client, including TWXDB Assistant
   - Tradewars Proxy
   - Compiler Package (twxc and twxd)
   - Bundled Mombot scripts
-  - TWXDB Assistant MCP server, planner model, and private runtimes
-  - Optional TWXDB Assistant login auto-start (off by default)
 
 During installation, tools and scripts use the TWX program directory stored in
 ~/Library/twxproxy/programdir.txt when present. Otherwise it defaults to
 ~/twxproxy and stores that path for both apps. Mombot scripts are copied into:
   - <programdir>/scripts/mombot
 TWXDB Assistant is copied into:
-  - <programdir>/tools/twxdb-assistant
+  - <programdir>/bin/twxdb-assistant and <programdir>/models
 
 Set RID_LIST to narrow the target list, e.g.:
   RID_LIST=osx-arm64 ./build-macos-pkgs.sh
@@ -446,41 +445,24 @@ if [[ "\$MODE" == "assistant" ]]; then
     log "Installer assistant payload missing for \${RID}: \${ASSISTANT_PAYLOAD_DIR}"
     exit 1
   fi
-  rm -rf "\${tools_dir}/twxdb-assistant"
-  ditto "\$ASSISTANT_PAYLOAD_DIR" "\${tools_dir}/twxdb-assistant"
-  ln -sfn "../tools/twxdb-assistant/twxdb-mcp" "\${bin_dir}/twxdb-mcp"
-  rm -rf "/Library/Application Support/TWX30/InstallerAssistant/\${RID}"
-fi
-
-if [[ "\$MODE" == "assistant-autostart" ]]; then
-  assistant_launcher="\${tools_dir}/twxdb-assistant/twxdb-mcp"
-  if [[ ! -x "\$assistant_launcher" || -z "\$home_dir" || -z "\$console_user" ]]; then
-    log "TWXDB Assistant or console user missing; auto-start was not configured."
-    exit 1
+  rm -rf "\${bin_dir}/twxdb-assistant"
+  ditto "\$ASSISTANT_PAYLOAD_DIR" "\${bin_dir}/twxdb-assistant"
+  mkdir -p "\${program_dir}/models"
+  install -m 644 "\${ASSISTANT_PAYLOAD_DIR%/*}/models/twxdb-assistant-q4_k_m.gguf" "\${program_dir}/models/"
+  cat >"\${bin_dir}/.twxdb-mcp-launcher" <<'LAUNCHER'
+#!/bin/sh
+exec "\$(dirname "\$0")/twxdb-assistant/twxdb-mcp" "\$@"
+LAUNCHER
+  chmod 755 "\${bin_dir}/.twxdb-mcp-launcher"
+  mv -f "\${bin_dir}/.twxdb-mcp-launcher" "\${bin_dir}/twxdb-mcp"
+  if [[ -n "\$home_dir" && -n "\$console_user" ]]; then
+    launch_agent="\${home_dir}/Library/LaunchAgents/com.mayhem.twx30.twxdb-assistant.plist"
+    if [[ -f "\$launch_agent" ]]; then
+      launchctl bootout "gui/\$(id -u "\$console_user")" "\$launch_agent" >/dev/null 2>&1 || true
+      rm -f "\$launch_agent"
+    fi
   fi
-  launch_agents_dir="\${home_dir}/Library/LaunchAgents"
-  launch_agent="\${launch_agents_dir}/com.mayhem.twx30.twxdb-assistant.plist"
-  mkdir -p "\$launch_agents_dir"
-  cat >"\$launch_agent" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>com.mayhem.twx30.twxdb-assistant</string>
-  <key>ProgramArguments</key>
-  <array><string>\${assistant_launcher}</string><string>--http</string></array>
-  <key>EnvironmentVariables</key>
-  <dict><key>TWX30_PROGRAMDIR</key><string>\${program_dir}</string></dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>10</integer>
-</dict>
-</plist>
-PLIST
-  chown "\$console_user":staff "\$launch_agent" 2>/dev/null || true
-  console_uid="\$(id -u "\$console_user")"
-  launchctl bootout "gui/\${console_uid}" "\$launch_agent" >/dev/null 2>&1 || true
-  launchctl bootstrap "gui/\${console_uid}" "\$launch_agent" >/dev/null 2>&1 || true
+  rm -rf "/Library/Application Support/TWX30/InstallerAssistant/\${RID}"
 fi
 
 if [[ -n "\$home_dir" ]]; then
@@ -571,12 +553,11 @@ write_distribution() {
     <line choice="twxp"/>
     <line choice="tools"/>
     <line choice="scripts"/>
-    <line choice="assistant">
-      <line choice="assistant-autostart"/>
-    </line>
+
   </choices-outline>
   <choice id="mtc" title="Mayhem Tradewars Client" description="Install the MTC desktop client." selected="true" visible="true" enabled="true">
     <pkg-ref id="com.mayhem.twx30.mtc.${rid}"/>
+    <pkg-ref id="com.mayhem.twx30.assistant.${rid}"/>
   </choice>
   <choice id="twxp" title="Tradewars Proxy" description="Install the standalone TWX Proxy application." selected="true" visible="true" enabled="true">
     <pkg-ref id="com.mayhem.twx30.twxp.${rid}"/>
@@ -587,18 +568,11 @@ write_distribution() {
   <choice id="scripts" title="Bundled Mombot Scripts" description="Populate the configured TWX scripts directory with bundled Mombot scripts only." selected="true" visible="true" enabled="true">
     <pkg-ref id="com.mayhem.twx30.scripts.${rid}"/>
   </choice>
-  <choice id="assistant" title="TWXDB Assistant" description="Install the local MCP server, query planner model, and private runtimes into the configured TWX program directory." selected="true" visible="true" enabled="true">
-    <pkg-ref id="com.mayhem.twx30.assistant.${rid}"/>
-  </choice>
-  <choice id="assistant-autostart" title="Start TWXDB Assistant at Login" description="Start the localhost MCP server automatically when this user logs in." selected="false" visible="true" enabled="true">
-    <pkg-ref id="com.mayhem.twx30.assistant-autostart.${rid}"/>
-  </choice>
   <pkg-ref id="com.mayhem.twx30.mtc.${rid}" version="${VERSION}" auth="Root">mtc.pkg</pkg-ref>
   <pkg-ref id="com.mayhem.twx30.twxp.${rid}" version="${VERSION}" auth="Root">twxp.pkg</pkg-ref>
   <pkg-ref id="com.mayhem.twx30.tools.${rid}" version="${VERSION}" auth="Root">tools.pkg</pkg-ref>
   <pkg-ref id="com.mayhem.twx30.scripts.${rid}" version="${VERSION}" auth="Root">scripts.pkg</pkg-ref>
   <pkg-ref id="com.mayhem.twx30.assistant.${rid}" version="${VERSION}" auth="Root">assistant.pkg</pkg-ref>
-  <pkg-ref id="com.mayhem.twx30.assistant-autostart.${rid}" version="${VERSION}" auth="Root">assistant-autostart.pkg</pkg-ref>
 </installer-gui-script>
 EOF
 }
@@ -618,8 +592,9 @@ for rid in "${RIDS[@]}"; do
   require_binary "${BIN_ROOT}/${rid}/twxp"
   require_binary "${BIN_ROOT}/${rid}/twxc"
   require_binary "${BIN_ROOT}/${rid}/twxd"
-  require_dir "${BIN_ROOT}/${rid}/twxdb-assistant"
   require_dir "$MOMBOT_RELEASE_SOURCE"
+  python3 "${REPO_ROOT}/twxdb-assistant/scripts/build_portable.py" --rid "$rid"
+  require_dir "${BIN_ROOT}/${rid}/twxdb-assistant"
 
   work_dir="$(mktemp -d "/tmp/twx30-macos-pkg-${rid}-XXXXXX")"
   components_dir="${work_dir}/components"
@@ -676,27 +651,17 @@ for rid in "${RIDS[@]}"; do
   assistant_payload_dir="${assistant_root}/Library/Application Support/TWX30/InstallerAssistant/${rid}/twxdb-assistant"
   mkdir -p "$assistant_payload_dir" "$assistant_scripts"
   copy_tree_clean "${BIN_ROOT}/${rid}/twxdb-assistant" "$assistant_payload_dir"
+  mv "$assistant_payload_dir/model" "${assistant_payload_dir%/*}/models"
   sign_macho_tree "$assistant_payload_dir"
-  python3 - "$REPO_ROOT/twxdb-assistant/scripts/build_portable.py" "$assistant_payload_dir" "$rid" <<'PY'
-import runpy
-import sys
-from pathlib import Path
-
-runpy.run_path(sys.argv[1])["write_manifest"](Path(sys.argv[2]), sys.argv[3])
-PY
+  rm -f "$assistant_payload_dir/manifest.json"
   write_programdir_postinstall "${assistant_scripts}/postinstall" "$rid" "assistant"
   build_component_pkg "$assistant_root" "$assistant_scripts" "com.mayhem.twx30.assistant.${rid}" "${components_dir}/assistant.pkg"
-
-  assistant_autostart_root="${work_dir}/assistant-autostart-root"
-  assistant_autostart_scripts="${work_dir}/assistant-autostart-scripts"
-  mkdir -p "$assistant_autostart_root" "$assistant_autostart_scripts"
-  write_programdir_postinstall "${assistant_autostart_scripts}/postinstall" "$rid" "assistant-autostart"
-  build_component_pkg "$assistant_autostart_root" "$assistant_autostart_scripts" "com.mayhem.twx30.assistant-autostart.${rid}" "${components_dir}/assistant-autostart.pkg"
 
   distribution="${work_dir}/Distribution.xml"
   write_distribution "$distribution" "$rid"
 
-  pkg_dest="${BIN_ROOT}/twx30-${rid}.pkg"
+  mkdir -p "$OUTPUT_DIR"
+  pkg_dest="${OUTPUT_DIR}/twx30-${rid}.pkg"
   rm -f "$pkg_dest"
   productbuild_args=(
     --distribution "$distribution"

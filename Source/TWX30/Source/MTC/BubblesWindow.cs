@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
@@ -7,6 +8,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Core = TWXProxy.Core;
 
@@ -14,6 +16,8 @@ namespace MTC;
 
 public class BubblesWindow : Window
 {
+    private const int BubbleActionsButtonSize = 28;
+
     private enum FinderTabKind
     {
         Bubbles,
@@ -94,6 +98,7 @@ public class BubblesWindow : Window
     private readonly Action<int, int>? _setBubbleSizeRange;
     private readonly Action<int, int>? _setDeadEndSizeRange;
     private readonly Action<int, int>? _setTunnelSizeRange;
+    private readonly Func<string>? _getGameDirectory;
     private readonly FinderTabState _bubbleTab;
     private readonly FinderTabState _deadEndTab;
     private readonly FinderTabState _tunnelTab;
@@ -124,7 +129,8 @@ public class BubblesWindow : Window
         Action<int, int>? setDeadEndSizeRange = null,
         Func<int>? getTunnelMinSize = null,
         Func<int>? getTunnelMaxSize = null,
-        Action<int, int>? setTunnelSizeRange = null)
+        Action<int, int>? setTunnelSizeRange = null,
+        Func<string>? getGameDirectory = null)
     {
         _getDb = getDb;
         _getCurrentSector = getCurrentSector;
@@ -132,6 +138,7 @@ public class BubblesWindow : Window
         _setBubbleSizeRange = setBubbleSizeRange;
         _setDeadEndSizeRange = setDeadEndSizeRange;
         _setTunnelSizeRange = setTunnelSizeRange;
+        _getGameDirectory = getGameDirectory;
 
         Title = "Bubble Finder";
         Width = 1340;
@@ -469,6 +476,7 @@ public class BubblesWindow : Window
                 Content = "Copy Sectors",
                 Padding = new Thickness(12, 5),
                 Height = 34,
+                IsVisible = kind != FinderTabKind.Bubbles,
                 IsEnabled = false,
             },
             SectorSearchButton = new Button
@@ -543,16 +551,20 @@ public class BubblesWindow : Window
         return state;
     }
 
+    private static Grid BuildResultGrid(FinderTabKind kind) => new()
+    {
+        ColumnDefinitions = new ColumnDefinitions(kind switch
+        {
+            FinderTabKind.Bubbles => $"1.28*,1.14*,0.86*,1.14*,1.14*,0.95*,{BubbleActionsButtonSize}",
+            FinderTabKind.DeadEnds => "84,84,84,92,92,74,*,Auto",
+            _ => "84,84,84,92,92,*,Auto",
+        }),
+        ColumnSpacing = kind == FinderTabKind.Bubbles ? 4 : 12,
+    };
+
     private Control BuildColumnHeader(FinderTabState state)
     {
-        var grid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions(
-                state.Kind == FinderTabKind.DeadEnds
-                    ? "84,84,84,92,92,74,*,Auto"
-                    : "84,84,84,92,92,*,Auto"),
-            ColumnSpacing = 12,
-        };
+        var grid = BuildResultGrid(state.Kind);
 
         if (state.Kind == FinderTabKind.Tunnels)
         {
@@ -579,14 +591,16 @@ public class BubblesWindow : Window
         }
         else
         {
-            AddHeaderCell(grid, "Entrance(s)", 0);
+            AddHeaderCell(grid, "Entrance", 0, fontSize: 11);
             state.SortSectorsButton = AddSortHeaderCell(grid, "Sectors", 1, state, FinderSortMode.Sectors);
             state.SortDepthButton = AddSortHeaderCell(grid, "Depth", 2, state, FinderSortMode.Depth);
             state.SortDistToSdButton = AddSortHeaderCell(grid, "Dist to SD", 3, state, FinderSortMode.DistToSd);
             state.SortDistToSolButton = AddSortHeaderCell(grid, "Dist to Terra", 4, state, FinderSortMode.DistToSol);
             state.SortFiggedButton = null;
-            AddHeaderCell(grid, "Sector List", 5);
+            AddHeaderCell(grid, "Sector\nList", 5, fontSize: 11);
             AddHeaderCell(grid, string.Empty, 6);
+            foreach (Control cell in grid.Children)
+                cell.VerticalAlignment = VerticalAlignment.Top;
         }
         UpdateSortButtons(state);
 
@@ -596,7 +610,7 @@ public class BubblesWindow : Window
             BorderBrush = InnerEdge,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 10),
+            Padding = new Thickness(state.Kind == FinderTabKind.Bubbles ? 13 : 12, 10),
             Child = grid,
         };
     }
@@ -613,13 +627,13 @@ public class BubblesWindow : Window
         };
     }
 
-    private static void AddHeaderCell(Grid grid, string text, int column)
+    private static void AddHeaderCell(Grid grid, string text, int column, double fontSize = 12)
     {
         var block = new TextBlock
         {
             Text = text,
             Foreground = ColMuted,
-            FontSize = 12,
+            FontSize = fontSize,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -685,17 +699,15 @@ public class BubblesWindow : Window
             _ => label,
         };
 
-        string text = state.SortMode != mode
-            ? $"{displayLabel}  ▲▼"
-            : state.SortDescending
-                ? $"{displayLabel}  ▼"
-                : $"{displayLabel}  ▲";
+        bool isBubble = state.Kind == FinderTabKind.Bubbles;
+        string arrow = state.SortMode != mode ? "▲▼" : state.SortDescending ? "▼" : "▲";
+        string text = displayLabel + (isBubble ? "\n" : "  ") + arrow;
 
         return new TextBlock
         {
             Text = text,
             Foreground = ColMuted,
-            FontSize = 12,
+            FontSize = isBubble ? 11 : 12,
             FontWeight = FontWeight.SemiBold,
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Left,
@@ -1180,16 +1192,10 @@ public class BubblesWindow : Window
         string sectorList = string.Join(" ", row.Sectors);
         bool selected = state.SelectedRow == row;
 
-        var grid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions(
-                state.Kind == FinderTabKind.DeadEnds
-                    ? "84,84,84,92,92,74,*,Auto"
-                    : "84,84,84,92,92,*,Auto"),
-            ColumnSpacing = 12,
-        };
+        var grid = BuildResultGrid(state.Kind);
+        bool isBubble = state.Kind == FinderTabKind.Bubbles;
 
-        AddValueCell(grid, state.Kind == FinderTabKind.Bubbles ? FormatGates(row) : row.Door.ToString(), 0, ColAccent, bold: true);
+        AddValueCell(grid, isBubble ? FormatGates(row) : row.Door.ToString(), 0, ColAccent, bold: true, wrap: isBubble);
         if (state.Kind == FinderTabKind.Tunnels)
         {
             AddValueCell(grid, row.Deepest.ToString(), 1, ColText);
@@ -1211,19 +1217,27 @@ public class BubblesWindow : Window
             copyColumn = 7;
         }
 
-        AddValueCell(grid, sectorList, sectorListColumn, ColMuted, wrap: true);
+        AddValueCell(grid, sectorList, sectorListColumn, ColMuted, wrap: !isBubble, trim: isBubble);
 
-        var copyButton = new Button
+        if (isBubble)
         {
-            Content = "Copy",
-            Padding = new Thickness(10, 4),
-            Height = 30,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        StyleActionButton(copyButton, primary: false);
-        copyButton.Click += async (_, _) => await CopySectorListAsync(copyButton, sectorList);
-        Grid.SetColumn(copyButton, copyColumn);
-        grid.Children.Add(copyButton);
+            grid.MinHeight = BubbleActionsButtonSize;
+            if (selected)
+                grid.Children.Add(BuildBubbleActionsButton(state, row, sectorList).WithColumn(copyColumn));
+        }
+        else
+        {
+            var copyButton = new Button
+            {
+                Content = "Copy",
+                Padding = new Thickness(10, 4),
+                Height = 30,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            StyleActionButton(copyButton, primary: false);
+            copyButton.Click += async (_, _) => await CopySectorListAsync(copyButton, sectorList);
+            grid.Children.Add(copyButton.WithColumn(copyColumn));
+        }
 
         var border = new Border
         {
@@ -1243,6 +1257,97 @@ public class BubblesWindow : Window
         };
         border.PointerPressed += (_, _) => SelectRow(state, row);
         return border;
+    }
+
+    private Button BuildBubbleActionsButton(FinderTabState state, FinderRow row, string sectorList)
+    {
+        var copy = new MenuItem { Header = "Copy Sectors" };
+        copy.Click += async (_, _) =>
+        {
+            bool copied = await ClipboardHelper.TrySetTextAsync(this, sectorList);
+            SetSectorActionStatus(state, copied ? $"Copied {row.Sectors.Count} sectors." : "Could not copy sectors.", copied);
+        };
+        var save = new MenuItem { Header = "Save Sectors" };
+        save.Click += async (_, _) => await SaveBubbleSectorsAsync(state, row, StorageProvider);
+        var button = new Button
+        {
+            Width = BubbleActionsButtonSize,
+            Height = BubbleActionsButtonSize,
+            Padding = new Thickness(0),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = new Avalonia.Controls.Shapes.Path
+            {
+                Width = 12,
+                Height = 12,
+                Stretch = Stretch.Uniform,
+                Stroke = ColMuted,
+                StrokeThickness = 1.25,
+                Data = Geometry.Parse("M 8,11 V 2 M 4.5,5.5 L 8,2 L 11.5,5.5 M 2,9 V 12 L 4,14 H 12 L 14,12 V 9"),
+            },
+            Flyout = new MenuFlyout
+            {
+                Placement = PlacementMode.BottomEdgeAlignedRight,
+                Items =
+                {
+                    new MenuItem { Header = "Actions", IsEnabled = false },
+                    new Separator(), copy, save,
+                },
+            },
+        };
+        ToolTip.SetTip(button, "Actions");
+        Avalonia.Automation.AutomationProperties.SetName(button, "Actions");
+        return button;
+    }
+
+    private async Task SaveBubbleSectorsAsync(FinderTabState state, FinderRow row, IStorageProvider storage)
+    {
+        if (!storage.CanSave)
+        {
+            SetSectorActionStatus(state, "No save dialog is available.", false);
+            return;
+        }
+
+        try
+        {
+            string directory = _getGameDirectory?.Invoke() ?? AppPaths.TwxproxyGamesDir;
+            Directory.CreateDirectory(directory);
+            using var folder = await storage.TryGetFolderFromPathAsync(directory);
+            using var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Save Sectors",
+                SuggestedStartLocation = folder,
+                SuggestedFileName = $"bubble-{row.Door}",
+                DefaultExtension = "list",
+                ShowOverwritePrompt = true,
+                FileTypeChoices = [new FilePickerFileType("Sector lists") { Patterns = ["*.list"] }, FilePickerFileTypes.All],
+            });
+            if (file == null)
+                return;
+
+            await using (var stream = await file.OpenWriteAsync())
+            {
+                if (stream.CanSeek)
+                    stream.SetLength(0);
+                await using var writer = new StreamWriter(stream, leaveOpen: true);
+                await writer.WriteAsync(string.Join('\n', row.Sectors) + "\n");
+            }
+
+            SetSectorActionStatus(state, $"Saved {row.Sectors.Count} sectors to {file.Name}.", true);
+        }
+        catch (Exception ex)
+        {
+            SetSectorActionStatus(state, $"Could not save sectors: {ex.Message}", false);
+        }
+    }
+
+    private static void SetSectorActionStatus(FinderTabState state, string message, bool success)
+    {
+        state.SearchStatus.Text = message;
+        state.SearchStatus.Foreground = success ? ColSuccess : ColError;
     }
 
     private Control BuildEmptyCard(string text)
@@ -1369,7 +1474,7 @@ public class BubblesWindow : Window
         return $"{gates[0]} +{gates.Count - 1}";
     }
 
-    private static void AddValueCell(Grid grid, string text, int column, IBrush foreground, bool bold = false, bool wrap = false)
+    private static void AddValueCell(Grid grid, string text, int column, IBrush foreground, bool bold = false, bool wrap = false, bool trim = false)
     {
         var block = new TextBlock
         {
@@ -1377,8 +1482,9 @@ public class BubblesWindow : Window
             Foreground = foreground,
             FontSize = 13,
             FontWeight = bold ? FontWeight.SemiBold : FontWeight.Normal,
-            VerticalAlignment = wrap ? VerticalAlignment.Top : VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
+            TextTrimming = trim ? TextTrimming.CharacterEllipsis : TextTrimming.None,
         };
         Grid.SetColumn(block, column);
         grid.Children.Add(block);

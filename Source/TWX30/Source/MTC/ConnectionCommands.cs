@@ -502,7 +502,7 @@ public partial class MainWindow
         return result;
     }
 
-    private async Task ShowMessageAsync(string title, string message)
+    internal async Task ShowMessageAsync(string title, string message)
     {
         var okBtn = new Button { Content = "OK" };
         var dlg = new Window

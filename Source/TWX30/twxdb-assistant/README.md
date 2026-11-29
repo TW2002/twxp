@@ -93,20 +93,34 @@ LM Studio, and other MCP hosts. It exposes:
 - `list_twx_games`: lists available XDB game names and modification times.
 
 The TWX30 installer payload is self-contained. It includes a private CPython
-runtime, a pinned CPU `llama-server`, the Q4 planner, the XDB reader, and the
+runtime, a pinned `llama-server` with CPU support, the Q4 planner, the XDB reader, and the
 MCP implementation. Users do not need Python, Homebrew, llama.cpp, or a source
 checkout. The default installation is:
 
 ```text
-<programdir>/tools/twxdb-assistant/
+<programdir>/bin/twxdb-assistant/
+<programdir>/models/twxdb-assistant-q4_k_m.gguf
 ```
 
-The server starts the bundled Q4 planner on first use and keeps it loaded. A
-stdio MCP host can launch it directly on macOS or Linux:
+MTC starts the helper when you send a request. The HTTP helper loads the bundled
+Q4 planner on the first Assistant request and exits with its model server after
+five minutes of inactivity. The next request starts both again. MTC instances
+using the same settings share the helper and include the selected game in
+each database request.
+
+In **Bot > MTC Assistant > Configure MTC Assistant**, provider, model, API keys,
+and bundled inference settings are shared across games. Switching providers
+keeps the saved keys for each cloud provider. **Auto (default)** uses a
+compatible accelerator when available (Metal on supported Macs, Vulkan on
+Linux x64 and Windows x64) and retries on CPU if the accelerator cannot load
+the model. **CPU only** disables offload. Changes apply to the existing helper
+on its next model request, without interrupting inference already in progress.
+
+A stdio MCP host can launch it directly on macOS or Linux:
 
 ```json
 {
-  "command": "<programdir>/tools/twxdb-assistant/twxdb-mcp",
+  "command": "<programdir>/bin/twxdb-assistant/twxdb-mcp",
   "args": []
 }
 ```
@@ -128,10 +142,9 @@ http://127.0.0.1:8765/mcp
 ```
 
 Start it with **Tools > Start TWXDB Assistant MCP Server** in MTC or run
-`twxdb-mcp --http`. The macOS and Windows installers also offer **Start TWXDB
-Assistant at Login** as an unchecked subfeature. Linux installs a disabled
-`twxdb-assistant.service` user unit; set `TWXDB_AUTOSTART=1` while installing,
-or enable that unit later, to opt in.
+`twxdb-mcp --http`. The installer includes the helper and model with MTC.
+The HTTP helper stops after five idle minutes, including when started manually.
+Stdio servers are managed by their MCP host.
 
 ### Writing sector lists
 
@@ -156,7 +169,7 @@ in this order:
 2. The TWX30 Windows registry entry, or the macOS/Linux `programdir.txt`
    locator used by `SharedPaths`.
 3. Its installed location when it is under
-   `<programdir>/tools/twxdb-assistant`.
+   `<programdir>/bin/twxdb-assistant` or the legacy `tools/twxdb-assistant` directory.
 4. The platform's normal TWX30 default program directory.
 
 If `<programdir>/config.twx` contains
@@ -171,6 +184,7 @@ Optional environment variables:
 - `TWX_LIST_DIR`: override the source/output list directory.
 - `TWXDB_MODEL`: alternate local GGUF path.
 - `TWXDB_LLAMA_SERVER`: alternate `llama-server` executable.
+- `TWXDB_COMPUTE`: `auto` or `cpu`; overrides the saved bundled inference setting.
 - `TWXDB_PLANNER_URL`: OpenAI-compatible server base URL or chat-completions
   endpoint, such as `http://localhost:1234` for LM Studio.
 - `TWXDB_PLANNER_MODEL`: model identifier to send to the configured endpoint.
@@ -213,18 +227,22 @@ Use numeric array indexes such as
 
 Planet equipment is `equ`; port equipment is `amount.equ`, and the port buy/sell
 flag and percentage are `buy.equ` / `pct.equ`. These are distinct from a sector's
-`planet_count`. Every natural-language `query_twxdb` call invokes the small planner
-model once. Recognized planet IDs, resource thresholds, greatest/least values,
-complete record lookups and explicit field queries supply a schema-validated
-interpretation to the model. If the small model changes those exact constraints,
-the validated interpretation is retained and `_planner.correction` explains why.
-Unrecognized questions use the model plan with validation and can be unsupported; there is no claim that arbitrary natural language
-is guaranteed to translate. Unknown columns are errors, never successful empty
-results. The returned query plan makes field selection inspectable.
+`planet_count`. `query_twxdb` runs common, fully recognized questions as
+schema-validated queries without loading the small planner model. These cover
+counts, known warp paths, port trading, planet resources, and field lookups.
+Other questions use the small planner model and its output is validated before
+querying the database. Unknown columns produce errors. The returned query plan
+makes field selection inspectable.
+
+Fighter deployment counts use a positive recorded quantity and the requested
+ownership scope. MTC supplies the current trader and corporation when known.
+Queries for figged sectors use the saved `FIGSEC` marker, which can differ
+from recorded deployments.
 
 For example, `query_twxdb` with `What is the equipment count for planet #22?`
-selects `id`, `sector`, and `equ` for planet ID 22. The response includes a compact
-`answer_text` alongside the data. `query_twxdb_records` can express every field
+selects `id`, `sector`, and `equ` for planet ID 22. TWXDB returns a plain-language
+`answer_text` along with the data. MTC displays that text after checking the
+reply belongs to the selected game. `query_twxdb_records` can express every field
 filter/projection using the discovered schema, without a language model.
 
 Rows are paginated: default 100, maximum 5,000; follow `next_offset` while

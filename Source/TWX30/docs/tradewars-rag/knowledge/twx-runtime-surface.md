@@ -1,0 +1,346 @@
+# TWX Runtime Surface
+
+Source: `TWX30/Source/Core/ScriptCmd.cs`
+
+- Commands: 166
+- System constants: 166
+
+Command and system-constant order are bytecode-sensitive. New native commands should be appended rather than inserted into the Pascal/TWX27-compatible command table.
+
+## Commands
+
+- `ADD` id `0` args `2` to `2` handler `CmdAdd`
+- `ADDMENU` id `1` args `7` to `7` handler `CmdAddMenu`
+- `AND` id `2` args `2` to `2` handler `CmdAnd`
+- `BRANCH` id `3` args `2` to `2` handler `CmdBranch`
+- `CLIENTMESSAGE` id `4` args `1` to `1` handler `CmdClientMessage`
+- `CLOSEMENU` id `5` args `0` to `0` handler `CmdCloseMenu`
+- `CONNECT` id `6` args `0` to `0` handler `CmdConnect`
+- `CUTTEXT` id `7` args `4` to `4` handler `CmdCutText`
+- `DELETE` id `8` args `1` to `1` handler `CmdDelete`
+- `DISCONNECT` id `9` args `0` to `1` handler `CmdDisconnect`
+- `DIVIDE` id `10` args `2` to `2` handler `CmdDivide`
+- `ECHO` id `11` args `1` to `-1` handler `CmdEcho`
+- `FILEEXISTS` id `12` args `2` to `2` handler `CmdFileExists`
+- `GETCHARCODE` id `13` args `2` to `2` handler `CmdGetCharCode`
+- `GETCONSOLEINPUT` id `14` args `1` to `2` handler `CmdGetConsoleInput`
+- `GETCOURSE` id `15` args `3` to `3` handler `CmdGetCourse`
+- `GETDATE` id `16` args `1` to `1` handler `CmdGetDate`
+- `GETDISTANCE` id `17` args `3` to `3` handler `CmdGetDistance`
+- `GETINPUT` id `18` args `2` to `3` handler `CmdGetInput`
+- `GETLENGTH` id `19` args `2` to `2` handler `CmdGetLength`
+- `GETMENUVALUE` id `20` args `2` to `2` handler `CmdGetMenuValue`
+- `GETOUTTEXT` id `21` args `1` to `1` handler `CmdGetOutText`
+- `GETRND` id `22` args `3` to `3` handler `CmdGetRnd`
+- `GETSECTOR` id `23` args `2` to `2` handler `CmdGetSector`
+- `GETSECTORPARAMETER` id `24` args `3` to `3` handler `CmdGetSectorParameter`
+- `GETTEXT` id `25` args `4` to `4` handler `CmdGetText`
+- `GETTIME` id `26` args `1` to `2` handler `CmdGetTime`
+- `GOSUB` id `27` args `1` to `1` handler `CmdGosub`
+- `GOTO` id `28` args `1` to `1` handler `CmdGoto`
+- `GETWORD` id `29` args `3` to `4` handler `CmdGetWord`
+- `GETWORDPOS` id `30` args `3` to `3` handler `CmdGetWordPos`
+- `HALT` id `31` args `0` to `0` handler `CmdHalt`
+- `ISEQUAL` id `32` args `3` to `3` handler `CmdIsEqual`
+- `ISGREATER` id `33` args `3` to `3` handler `CmdIsGreater`
+- `ISGREATEREQUAL` id `34` args `3` to `3` handler `CmdIsGreaterEqual`
+- `ISLESSER` id `35` args `3` to `3` handler `CmdIsLesser`
+- `ISLESSEREQUAL` id `36` args `3` to `3` handler `CmdIsLesserEqual`
+- `ISNOTEQUAL` id `37` args `3` to `3` handler `CmdIsNotEqual`
+- `ISNUMBER` id `38` args `2` to `2` handler `CmdIsNumber`
+- `KILLWINDOW` id `39` args `1` to `1` handler `CmdKillWindow`
+- `KILLALLTRIGGERS` id `40` args `0` to `0` handler `CmdKillAllTriggers`
+- `KILLTRIGGER` id `41` args `1` to `1` handler `CmdKillTrigger`
+- `LOAD` id `42` args `1` to `1` handler `CmdLoad`
+- `LOADVAR` id `43` args `1` to `1` handler `CmdLoadVar`
+- `LOGGING` id `44` args `1` to `1` handler `CmdLogging`
+- `LOWERCASE` id `45` args `1` to `1` handler `CmdLowerCase`
+- `MERGETEXT` id `46` args `2` to `3` handler `CmdMergeText`
+- `MULTIPLY` id `47` args `2` to `2` handler `CmdMultiply`
+- `OPENMENU` id `48` args `1` to `2` handler `CmdOpenMenu`
+- `OR` id `49` args `2` to `2` handler `CmdOr`
+- `PAUSE` id `50` args `0` to `0` handler `CmdPause`
+- `PROCESSIN` id `51` args `2` to `2` handler `CmdProcessIn`
+- `PROCESSOUT` id `52` args `1` to `1` handler `CmdProcessOut`
+- `READ` id `53` args `3` to `3` handler `CmdRead`
+- `RENAME` id `54` args `2` to `2` handler `CmdRename`
+- `REPLACETEXT` id `55` args `3` to `3` handler `CmdReplaceText`
+- `REQRECORDING` id `56` args `0` to `0` handler `CmdReqRecording`
+- `RETURN` id `57` args `0` to `0` handler `CmdReturn`
+- `ROUND` id `58` args `1` to `2` handler `CmdRound`
+- `SAVEVAR` id `59` args `1` to `1` handler `CmdSaveVar`
+- `SEND` id `60` args `1` to `-1` handler `CmdSend`
+- `SETARRAY` id `61` args `2` to `-1` handler `CmdSetArray`
+- `SETDELAYTRIGGER` id `62` args `3` to `3` handler `CmdSetDelayTrigger`
+- `SETEVENTTRIGGER` id `63` args `3` to `4` handler `CmdSetEventTrigger`
+- `SETMENUHELP` id `64` args `2` to `2` handler `CmdSetMenuHelp`
+- `SETMENUVALUE` id `65` args `2` to `2` handler `CmdSetMenuValue`
+- `SETMENUOPTIONS` id `66` args `4` to `4` handler `CmdSetMenuOptions`
+- `SETPRECISION` id `67` args `1` to `1` handler `CmdSetPrecision`
+- `SETPROGVAR` id `68` args `2` to `2` handler `CmdSetProgVar`
+- `SETSECTORPARAMETER` id `69` args `3` to `3` handler `CmdSetSectorParameter`
+- `SETTEXTLINETRIGGER` id `70` args `2` to `3` handler `CmdSetTextLineTrigger`
+- `SETTEXTOUTTRIGGER` id `71` args `2` to `3` handler `CmdSetTextOutTrigger`
+- `SETTEXTTRIGGER` id `72` args `2` to `3` handler `CmdSetTextTrigger`
+- `SETVAR` id `73` args `2` to `-1` handler `CmdSetVar`
+- `SETWINDOWCONTENTS` id `74` args `2` to `2` handler `CmdSetWindowContents`
+- `SOUND` id `75` args `1` to `1` handler `CmdSound`
+- `STOP` id `76` args `1` to `1` handler `CmdStop`
+- `STRIPTEXT` id `77` args `2` to `2` handler `CmdStripText`
+- `SUBTRACT` id `78` args `2` to `2` handler `CmdSubtract`
+- `SYS_CHECK` id `79` args `0` to `0` handler `CmdSys_Check`
+- `SYS_FAIL` id `80` args `0` to `0` handler `CmdSys_Fail`
+- `SYS_KILL` id `81` args `0` to `0` handler `CmdSys_Kill`
+- `SYS_NOAUTH` id `82` args `0` to `0` handler `CmdSys_NoAuth`
+- `SYS_NOP` id `83` args `0` to `0` handler `CmdSys_Nop`
+- `SYS_SHOWMSG` id `84` args `0` to `0` handler `CmdSys_ShowMsg`
+- `SYSTEMSCRIPT` id `85` args `0` to `0` handler `CmdSystemScript`
+- `UPPERCASE` id `86` args `1` to `1` handler `CmdUpperCase`
+- `XOR` id `87` args `2` to `2` handler `CmdXor`
+- `WAITFOR` id `88` args `1` to `1` handler `CmdWaitFor`
+- `WINDOW` id `89` args `4` to `5` handler `CmdWindow`
+- `WRITE` id `90` args `2` to `2` handler `CmdWrite`
+- `GETTIMER` id `91` args `1` to `1` handler `CmdGetTimer`
+- `READTOARRAY` id `92` args `2` to `2` handler `CmdReadToArray`
+- `CLEARALLAVOIDS` id `93` args `0` to `0` handler `CmdClearAllAvoids`
+- `CLEARAVOID` id `94` args `1` to `1` handler `CmdClearAvoid`
+- `GETALLCOURSES` id `95` args `2` to `2` handler `CmdGetAllCourses`
+- `GETFILELIST` id `96` args `1` to `2` handler `CmdGetFileList`
+- `GETNEARESTWARPS` id `97` args `2` to `2` handler `CmdGetNearestWarps`
+- `GETSCRIPTVERSION` id `98` args `2` to `2` handler `CmdGetScriptVersion`
+- `LISTACTIVESCRIPTS` id `99` args `1` to `1` handler `CmdListActiveScripts`
+- `LISTAVOIDS` id `100` args `1` to `1` handler `CmdListAvoids`
+- `LISTSECTORPARAMETERS` id `101` args `2` to `2` handler `CmdListSectorParameters`
+- `SETAVOID` id `102` args `1` to `1` handler `CmdSetAvoid`
+- `CUTLENGTHS` id `103` args `3` to `3` handler `CmdCutLengths`
+- `FORMAT` id `104` args `3` to `3` handler `CmdFormat`
+- `GETDIRLIST` id `105` args `1` to `3` handler `CmdGetDirList`
+- `GETWORDCOUNT` id `106` args `2` to `2` handler `CmdGetWordCount`
+- `MAKEDIR` id `107` args `1` to `1` handler `CmdMakeDir`
+- `PADLEFT` id `108` args `2` to `3` handler `CmdPadLeft`
+- `PADRIGHT` id `109` args `2` to `3` handler `CmdPadRight`
+- `REMOVEDIR` id `110` args `1` to `1` handler `CmdRemoveDir`
+- `SETMENUKEY` id `111` args `1` to `1` handler `CmdSetMenuKey`
+- `SPLITTEXT` id `112` args `2` to `3` handler `CmdSplitText`
+- `TRIM` id `113` args `1` to `1` handler `CmdTrim`
+- `TRUNCATE` id `114` args `1` to `1` handler `CmdTruncate`
+- `GETDEAFCLIENTS` id `115` args `1` to `1` handler `CmdGetDeafClients`
+- `SETDEAFCLIENTS` id `116` args `0` to `1` handler `CmdSetDeafClients`
+- `SAVEGLOBAL` id `117` args `1` to `1` handler `CmdSaveGlobal`
+- `LOADGLOBAL` id `118` args `1` to `1` handler `CmdLoadGlobal`
+- `CLEARGLOBALS` id `119` args `0` to `0` handler `CmdClearGlobals`
+- `SWITCHBOT` id `120` args `0` to `2` handler `CmdSwitchBot`
+- `STRIPANSI` id `121` args `2` to `2` handler `CmdStripANSI`
+- `ADDQUICKTEXT` id `122` args `2` to `2` handler `CmdAddQuickText`
+- `CLEARQUICKTEXT` id `123` args `0` to `1` handler `CmdClearQuickText`
+- `GETBOTLIST` id `124` args `1` to `1` handler `CmdGetBotList`
+- `SETAUTOTRIGGER` id `125` args `3` to `4` handler `CmdSetAutoTrigger`
+- `SETAUTOTEXTTRIGGER` id `126` args `3` to `4` handler `CmdSetAutoTrigger`
+- `REQVERSION` id `127` args `1` to `1` handler `CmdReqVersion`
+- `SORT` id `128` args `2` to `2` handler `CmdSort`
+- `FIND` id `129` args `3` to `4` handler `CmdFind`
+- `FINDALL` id `130` args `3` to `3` handler `CmdFindAll`
+- `MODULUS` id `131` args `2` to `2` handler `CmdModulus`
+- `DIREXISTS` id `132` args `2` to `2` handler `CmdDirExists`
+- `LABELEXISTS` id `133` args `2` to `2` handler `CmdLabelExists`
+- `OPENINSTANCE` id `134` args `0` to `-1` handler `CmdOpenInstance`
+- `CLOSEINSTANCE` id `135` args `1` to `1` handler `CmdCloseInstance`
+- `COPYDATABASE` id `136` args `2` to `2` handler `CmdCopyDatabase`
+- `CREATEDATABASE` id `137` args `2` to `-1` handler `CmdCreateDatabase`
+- `DELETEDATABASE` id `138` args `1` to `2` handler `CmdDeleteDatabase`
+- `EDITDATABASE` id `139` args `1` to `-1` handler `CmdEditDatabase`
+- `LISTDATABASES` id `140` args `1` to `1` handler `CmdListDatabases`
+- `OPENDATABASE` id `141` args `1` to `1` handler `CmdOpenDatabase`
+- `CLOSEDATABASE` id `142` args `0` to `0` handler `CmdCloseDatabase`
+- `RESETDATABASE` id `143` args `1` to `2` handler `CmdResetDatabase`
+- `STARTTIMER` id `144` args `1` to `1` handler `CmdStartTimer`
+- `STOPTIMER` id `145` args `1` to `1` handler `CmdStopTimer`
+- `STOPALL` id `146` args `0` to `1` handler `CmdStopAll`
+- `CONCAT` id `147` args `2` to `-1` handler `CmdConcat`
+- `SAVEHELP` id `148` args `2` to `5` handler `CmdSaveHelp`
+- `LISTGLOBALS` id `149` args `2` to `2` handler `CmdListGlobals`
+- `ECHOEX` id `150` args `1` to `-1` handler `CmdEchoEx`
+- `LIBCMD` id `151` args `1` to `-1` handler `CmdLibCmd`
+- `GETDATETIME` id `152` args `1` to `1` handler `CmdGetDateTime`
+- `DATETIMEDIFF` id `153` args `3` to `4` handler `CmdDateTimeDiff`
+- `DATETIMETOSTR` id `154` args `2` to `3` handler `CmdDateTimeToStr`
+- `CENTER` id `155` args `2` to `3` handler `CmdCenter`
+- `REPEAT` id `156` args `2` to `3` handler `CmdRepeat`
+- `WAITON` id `157` args `1` to `1` handler `CmdWaitOn`
+- `DIAGLOG` id `158` args `1` to `-1` handler `CmdDiagLog`
+- `DIAGMODE` id `159` args `1` to `1` handler `CmdDiagMode`
+- `AUTOHAGGLE` id `160` args `1` to `1` handler `CmdAutoHaggle`
+- `NATIVEBOT` id `161` args `1` to `1` handler `CmdNativeBot`
+- `QUIKSTATS` id `162` args `0` to `0` handler `CmdQuikStats`
+- `GETCOURSES` id `163` args `3` to `3` handler `CmdGetCourses`
+- `SETSTRIGGER` id `164` args `2` to `3` handler `CmdSetSTrigger`
+- `SETSLINETRIGGER` id `165` args `2` to `3` handler `CmdSetSLineTrigger`
+
+## System Constants
+
+- `ANSI_0` id `0`
+- `ANSI_1` id `1`
+- `ANSI_2` id `2`
+- `ANSI_3` id `3`
+- `ANSI_4` id `4`
+- `ANSI_5` id `5`
+- `ANSI_6` id `6`
+- `ANSI_7` id `7`
+- `ANSI_8` id `8`
+- `ANSI_9` id `9`
+- `ANSI_10` id `10`
+- `ANSI_11` id `11`
+- `ANSI_12` id `12`
+- `ANSI_13` id `13`
+- `ANSI_14` id `14`
+- `ANSI_15` id `15`
+- `CONNECTED` id `16`
+- `CURRENTANSILINE` id `17`
+- `CURRENTLINE` id `18`
+- `DATE` id `19`
+- `FALSE` id `20`
+- `GAME` id `21`
+- `GAMENAME` id `22`
+- `LICENSENAME` id `23`
+- `LOGINNAME` id `24`
+- `PASSWORD` id `25`
+- `PORT.CLASS` id `26`
+- `PORT.BUYFUEL` id `27`
+- `PORT.BUYORG` id `28`
+- `PORT.BUYEQUIP` id `29`
+- `PORT.EXISTS` id `30`
+- `PORT.FUEL` id `31`
+- `PORT.NAME` id `32`
+- `PORT.ORG` id `33`
+- `PORT.EQUIP` id `34`
+- `PORT.PERCENTFUEL` id `35`
+- `PORT.PERCENTORG` id `36`
+- `PORT.PERCENTEQUIP` id `37`
+- `SECTOR.ANOMOLY` id `38`
+- `SECTOR.BACKDOORCOUNT` id `39`
+- `SECTOR.BACKDOORS` id `40`
+- `SECTOR.DENSITY` id `41`
+- `SECTOR.EXPLORED` id `42`
+- `SECTOR.FIGS.OWNER` id `43`
+- `SECTOR.FIGS.QUANTITY` id `44`
+- `SECTOR.LIMPETS.OWNER` id `45`
+- `SECTOR.LIMPETS.QUANTITY` id `46`
+- `SECTOR.MINES.OWNER` id `47`
+- `SECTOR.MINES.QUANTITY` id `48`
+- `SECTOR.NAVHAZ` id `49`
+- `SECTOR.PLANETCOUNT` id `50`
+- `SECTOR.PLANETS` id `51`
+- `SECTOR.SHIPCOUNT` id `52`
+- `SECTOR.SHIPS` id `53`
+- `SECTOR.TRADERCOUNT` id `54`
+- `SECTOR.TRADERS` id `55`
+- `SECTOR.UPDATED` id `56`
+- `SECTOR.WARPCOUNT` id `57`
+- `SECTOR.WARPS` id `58`
+- `SECTOR.WARPSIN` id `59`
+- `SECTOR.WARPINCOUNT` id `60`
+- `SECTORS` id `61`
+- `STARDOCK` id `62`
+- `TIME` id `63`
+- `TRUE` id `64`
+- `ALPHACENTAURI` id `65`
+- `CURRENTSECTOR` id `66`
+- `RYLOS` id `67`
+- `PORT.BUILDTIME` id `68`
+- `PORT.UPDATED` id `69`
+- `RAWPACKET` id `70`
+- `SECTOR.BEACON` id `71`
+- `SECTOR.CONSTELLATION` id `72`
+- `SECTOR.FIGS.TYPE` id `73`
+- `SECTOR.ANOMALY` id `74`
+- `TURNS` id `75`
+- `UNLIMITEDGAME` id `76`
+- `CREDITS` id `77`
+- `FIGHTERS` id `78`
+- `SHIELDS` id `79`
+- `TOTALHOLDS` id `80`
+- `OREHOLDS` id `81`
+- `ORGHOLDS` id `82`
+- `EQUHOLDS` id `83`
+- `COLHOLDS` id `84`
+- `EMPTYHOLDS` id `85`
+- `PHOTONS` id `86`
+- `ARMIDS` id `87`
+- `LIMPETS` id `88`
+- `GENTORPS` id `89`
+- `TWARPTYPE` id `90`
+- `CLOAKS` id `91`
+- `BEACONS` id `92`
+- `ATOMICS` id `93`
+- `CORBOMITE` id `94`
+- `EPROBES` id `95`
+- `MINEDISR` id `96`
+- `PSYCHICPROBE` id `97`
+- `PLANETSCANNER` id `98`
+- `SCANTYPE` id `99`
+- `ALIGNMENT` id `100`
+- `EXPERIENCE` id `101`
+- `CORP` id `102`
+- `SHIPNUMBER` id `103`
+- `SHIPCLASS` id `104`
+- `ANSIQUICKSTATS` id `105`
+- `QUICKSTATS` id `106`
+- `QS` id `107`
+- `QSTAT` id `108`
+- `GAMEDATA` id `109`
+- `BOTLIST` id `110`
+- `ACTIVEBOT` id `111`
+- `ACTIVEBOTS` id `112`
+- `ACTIVEBOTDIR` id `113`
+- `ACTIVEBOTSCRIPT` id `114`
+- `ACTIVEBOTNAME` id `115`
+- `VERSION` id `116`
+- `TWGSTYPE` id `117`
+- `TWGSVER` id `118`
+- `TW2002VER` id `119`
+- `SECTOR.DEADEND` id `120`
+- `CURRENTTURNS` id `121`
+- `CURRENTUNLIMITEDGAME` id `122`
+- `CURRENTCREDITS` id `123`
+- `CURRENTFIGHTERS` id `124`
+- `CURRENTSHIELDS` id `125`
+- `CURRENTTOTALHOLDS` id `126`
+- `CURRENTOREHOLDS` id `127`
+- `CURRENTORGHOLDS` id `128`
+- `CURRENTEQUHOLDS` id `129`
+- `CURRENTCOLHOLDS` id `130`
+- `CURRENTEMPTYHOLDS` id `131`
+- `CURRENTPHOTONS` id `132`
+- `CURRENTARMIDS` id `133`
+- `CURRENTLIMPETS` id `134`
+- `CURRENTGENTORPS` id `135`
+- `CURRENTTWARPTYPE` id `136`
+- `CURRENTCLOAKS` id `137`
+- `CURRENTBEACONS` id `138`
+- `CURRENTATOMICS` id `139`
+- `CURRENTCORBOMITE` id `140`
+- `CURRENTEPROBES` id `141`
+- `CURRENTMINEDISR` id `142`
+- `CURRENTPSYCHICPROBE` id `143`
+- `CURRENTPLANETSCANNER` id `144`
+- `CURRENTSCANTYPE` id `145`
+- `CURRENTALIGNMENT` id `146`
+- `CURRENTEXPERIENCE` id `147`
+- `CURRENTCORP` id `148`
+- `CURRENTSHIPNUMBER` id `149`
+- `CURRENTSHIPCLASS` id `150`
+- `CURRENTANSIQUICKSTATS` id `151`
+- `CURRENTQUICKSTATS` id `152`
+- `CURRENTQS` id `153`
+- `CURRENTQSTAT` id `154`
+- `CURRENTPROMPT` id `155`
+- `LIBPARM` id `156`
+- `LIBPARMS` id `157`
+- `LIBPARMCOUNT` id `158`
+- `LIBSUBSPACE` id `159`
+- `LIBSILENT` id `160`
+- `LIBMULTILINE` id `161`
+- `LIBMSG` id `162`
+- `ISNATIVEBOT` id `163`
+- `CURRENTHOLDS` id `164`
+- `HAGGLE` id `165`

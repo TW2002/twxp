@@ -79,6 +79,7 @@ public sealed class TelnetClient : IDisposable
     /// </summary>
     public event Action<string>? AppDataDecoded;
     public Func<byte[], byte[]>? ApplicationDataFilter { get; set; }
+    public Action<byte[]>? DisplayApplicationData { get; set; }
 
     /// <summary>Set before connecting if the terminal size differs from 80x24.</summary>
     public void SetWindowSize(int cols, int rows) { _termCols = cols; _termRows = rows; }
@@ -180,8 +181,13 @@ public sealed class TelnetClient : IDisposable
                     applicationData = ApplicationDataFilter?.Invoke(applicationData) ?? applicationData;
                     if (applicationData.Length == 0)
                         continue;
-                    _parser.Feed(applicationData, applicationData.Length);
-                    _buffer.Dirty = true;
+                    if (DisplayApplicationData is { } display)
+                        display(applicationData);
+                    else
+                    {
+                        _parser.Feed(applicationData, applicationData.Length);
+                        _buffer.Dirty = true;
+                    }
                     AppDataDecoded?.Invoke(Encoding.Latin1.GetString(applicationData));
                     FeedTextLines(applicationData, applicationData.Length);
                 }

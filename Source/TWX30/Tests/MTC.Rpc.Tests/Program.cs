@@ -6,6 +6,19 @@ using System.Text.Json;
 using MTC;
 using TWXProxy.Core;
 
+if (args.FirstOrDefault() == "--mombot-planning")
+{
+    await MombotPlanningEvaluation.RunAsync(args[1..]);
+    return;
+}
+
+if (args.FirstOrDefault() == "--assistant-fixtures")
+{
+    await AssistantWorkspaceTests.RunAsync(false);
+    await MombotWorkflowTests.RunAsync();
+    return;
+}
+
 static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
@@ -93,6 +106,7 @@ Check(names.Order().SequenceEqual(propertyNames), "RPC must cover every Preferen
 var capabilities = (await Call("rpc.discover")).GetProperty("result");
 Check(capabilities.GetProperty("methods").EnumerateArray().Any(m => m.GetString() == "mtc.setDebugSettings"), "Discovery missing setter");
 Check(capabilities.GetProperty("debugSettings").GetArrayLength() == 9, "Discovery missing debug flags");
+Check(capabilities.GetProperty("scriptStoppedEvents").GetBoolean(), "Discovery missing script-stop events");
 Console.WriteLine("PASS: discovery covers all Preferences debug switches");
 
 var allOn = JsonSerializer.Serialize(new { settings = names.ToDictionary(n => n, _ => true) });
@@ -164,6 +178,9 @@ using (var ws = new ClientWebSocket())
     await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", timeout.Token);
 }
 Console.WriteLine("PASS: WebSocket debug setter");
+
+SetPermission(MtcRpcApprovalLevel.ReadOnly);
+await ScriptStopRpcTests.RunAsync(server, "rpc-test-token");
 
 SetPermission(MtcRpcApprovalLevel.ApproveActions);
 switchDuringApproval = true;
@@ -239,7 +256,11 @@ Check((await Call("mtc.sendPromptCommand", promptParams)).GetProperty("error").G
     "Game switch during approval accepted");
 Check(promptSends == 1, "Stale guarded request sent input");
 Console.WriteLine("PASS: guarded prompt RPC preserves Enter, enforces approval, rejects changed prompts and game switches");
+await ListenerLifecycleTests.Run(bridge);
+await PortUpdateTests.Run();
 await PromptTransportTests.Run();
+await AssistantWorkspaceTests.RunAsync(args.Contains("--installed-assistant"));
+await MombotWorkflowTests.RunAsync();
 if (args.Contains("--player-transport"))
 {
     await PlayerTransportTests.Run();

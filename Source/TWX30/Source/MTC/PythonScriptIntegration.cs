@@ -55,13 +55,12 @@ public partial class MainWindow
 
         string? rpcUrl = null;
         string? rpcToken = null;
-        if (_appPrefs.JsonRpcEnabled)
+        EmbeddedMtcJsonRpcConfig jsonRpcPrefs = GetCurrentJsonRpcConfig();
+        if (ResolveCurrentMtcTabContext()?.JsonRpcServer is { IsRunning: true } rpcServer)
         {
-            string bind = AppPreferences.NormalizeJsonRpcBindAddress(_appPrefs.JsonRpcBindAddress);
-            int port = AppPreferences.NormalizeJsonRpcPort(_appPrefs.JsonRpcPort);
-            rpcUrl = $"http://{bind}:{port}/";
+            rpcUrl = rpcServer.Endpoint;
             if (_appPrefs.PythonExposeJsonRpcToken)
-                rpcToken = AppPreferences.NormalizeJsonRpcAuthToken(_appPrefs.JsonRpcAuthToken);
+                rpcToken = AppPreferences.NormalizeJsonRpcAuthToken(jsonRpcPrefs.AuthToken);
         }
 
         PythonScriptStartResult result = await _pythonScripts.StartAsync(new PythonScriptLaunchOptions(

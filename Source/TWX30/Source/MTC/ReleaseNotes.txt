@@ -1,0 +1,5 @@
+What's new in this build
+
+- Release notes open in a separate window the first time you run each new MTC build.
+- You can reopen them from About > Release Notes.
+- Each Command Deck console now has its own Proxy menu for JSON-RPC. Start or stop its listener, set its port and token, and choose its approval level there. One console's RPC controls no longer change another console's listener or focus.

@@ -15,6 +15,31 @@ namespace MTC;
 
 public partial class MainWindow
 {
+    internal static Border BuildSectorBustIndicator()
+    {
+        var indicator = new Border
+        {
+            Background = HudBustBg,
+            BorderBrush = HudAccentWarn,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(6, 1),
+            Margin = new Thickness(0, 0, 6, 0),
+            IsVisible = false,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = "BUST",
+                Foreground = Brushes.White,
+                FontSize = 10,
+                FontWeight = FontWeight.Bold,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        ToolTip.SetTip(indicator, "Current sector is marked busted in this game's database.");
+        return indicator;
+    }
+
     private Control BuildSidebar()
     {
         var stack = new StackPanel
@@ -128,24 +153,7 @@ public partial class MainWindow
             Margin = new Thickness(0),
         });
 
-        _sectorBustIndicator = new Border
-        {
-            Background = HudBustBg,
-            BorderBrush = HudAccentWarn,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(3),
-            Padding = new Thickness(6, 1),
-            Margin = new Thickness(0, 0, 6, 0),
-            IsVisible = false,
-            Child = new TextBlock
-            {
-                Text = "BUST",
-                Foreground = Brushes.White,
-                FontSize = 10,
-                FontWeight = FontWeight.Bold,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
-        };
+        _sectorBustIndicator = BuildSectorBustIndicator();
 
         StylePanelValueText(_valSector);
         _sectorValueHighlight = BuildSectorHighlightHost(_valSector, new Thickness(4, 0));

@@ -2,11 +2,33 @@ using TWXProxy.Core;
 
 var tests = new (string Name, Action Body)[]
 {
+    ("Mail replay cannot change live recorder state or prompt", MailReplayTests.QuotesDoNotChangeState),
+    ("Fighter losses require whole reports, not embedded phrases", MailReplayTests.LossReportsMustBeWholeLines),
+    ("Federation extern clears cached fighters immediately and persistently", FederationFighterEraseTests.ClearsAndPersists),
+    ("Federation extern clears stale caches even without FIGSEC and is idempotent", FederationFighterEraseTests.StaleAndRepeated),
+    ("Federation extern rejects communications, mines and invalid sectors", FederationFighterEraseTests.IgnoresUnrelated),
+    ("READ preserves legacy bytes, blank lines, and EOF", ReadFileCacheTests.Semantics),
+    ("READ reuses contents and notices changed, appended, deleted, and renamed files", ReadFileCacheTests.ReuseAndInvalidation),
+    ("READ cache is bounded and isolated per game session", ReadFileCacheTests.BoundedAndIsolated),
+    ("READ cache works in prepared VM", () => ReadFileCacheTests.Execute(true)),
+    ("READ cache works in legacy VM", () => ReadFileCacheTests.Execute(false)),
+    ("Sequential READ avoids reloading the whole file", ReadFileCacheTests.SequentialWorkload),
     ("CTS version-7 targeting preserves bytecode and downgrades start triggers", CtsTargetVersionTests.Run),
     ("Destroyed star port notice clears PORT.EXISTS in current sector", DestroyedStarPortNoticeClearsPortExists),
     ("Destroyed port display clears PORT.EXISTS and keeps dead marker", DestroyedPortDisplayClearsPortExists),
     ("Port CIM revives an all-zero construction-site record", PortCimRevivesAllZeroConstructionSite),
+    ("Port CIM preserves known classes and the StarDock header", PortCimPreservesKnownClasses),
+    ("Port CIM positive products immediately clear stale construction flags", PortConstructionTests.CimProductsClearConstruction),
+    ("Port CIM all-zero stock and percentages mark construction without overwriting known days", PortConstructionTests.CimZeroStockMarksConstruction),
+    ("Commerce report preserves a known StarDock class", CommerceReportPreservesStardockClass),
+    ("Port construction records all eight classes and persists them", PortConstructionTests.RecordsAndPersists),
+    ("Port construction ignores cancelled and incomplete attempts", PortConstructionTests.CancelledAndIncomplete),
+    ("Port construction ignores comms and resets between attempts", PortConstructionTests.CommsAndReset),
+    ("Port construction replays an optional captured builder run", PortConstructionTests.ReplayCapturedRun),
     ("Setting BUSTED stamps current bust date", SettingBustedStampsCurrentBustDate),
+    ("Bust UTC timestamps are recorded and persisted", BustTimestampTests.StampsAndPersists),
+    ("Repeated bust flags preserve timestamps and legacy records", BustTimestampTests.RepeatedWritesPreserveDates),
+    ("Clearing busts removes UTC timestamp metadata", BustTimestampTests.ClearingRemovesMetadata),
     ("AutoRecorder sudden bust records dated bust", AutoRecorderSuddenBustRecordsDatedBust),
     ("AutoRecorder fake bust phrase records fake bust", AutoRecorderFakeBustPhraseRecordsFakeBust),
     ("AutoRecorder busted announcement preserves dated bust fields", AutoRecorderBustedAnnouncementPreservesDatedBustFields),
@@ -15,8 +37,15 @@ var tests = new (string Name, Action Body)[]
     ("Script constants use latest slash ship status", ScriptConstantsUseLatestSlashShipStatus),
     ("AutoRecorder prompt restores current sector after holo sector display", AutoRecorderPromptRestoresCurrentSectorAfterHoloSectorDisplay),
     ("AutoRecorder records generic alien trader labels", AutoRecorderRecordsGenericAlienTraderLabels),
+    ("Sector planet strings preserve TWX27 shield markers through scans", PlanetDisplayParityTests.ScanPreservesDisplay),
+    ("Planet updates preserve sector display class and shield markers", PlanetDisplayParityTests.UpdatesPreserveDisplay),
+    ("Database open repairs legacy normalized shielded planet strings", PlanetDisplayParityTests.OpenRepairsShieldMarkers),
+    ("Shield changes and fallback records keep safe sector planet strings", PlanetDisplayParityTests.ShieldChangesAndFallback),
+    ("Reordering known planets does not duplicate sector display entries", PlanetDisplayParityTests.ReorderingDoesNotDuplicate),
+    ("Completed empty sector display overrides interleaved planet refreshes", PlanetDisplayParityTests.EmptyDisplayClearsInterleavedSightings),
     ("Disabled debug categories do not construct interpolated messages", DisabledDebugCategoriesSkipInterpolation),
     ("Disabled debug categories allocate no interpolated messages", DisabledDebugCategoriesAllocateNothing),
+    ("SETVAR avoids verbose source formatting when logging is off", SetVarAvoidsDisabledVerboseFormatting),
     ("Comma-formatted TWGS values are numeric", CommaFormattedTwxValuesAreNumeric),
     ("Nested script loads preserve configured script root", NestedScriptLoadsPreserveConfiguredScriptRoot),
     ("Delay-triggered halt removes script and emits stop event", DelayTriggeredHaltRemovesScriptAndEmitsStopEvent),
@@ -44,11 +73,22 @@ var tests = new (string Name, Action Body)[]
     ("AutoRecorder limp scan avoids full-universe sector parameter writes", AutoRecorderLimpScanAvoidsFullUniverseSectorParameterWrites),
     ("AutoRecorder armid scan avoids full-universe sector parameter writes", AutoRecorderArmidScanAvoidsFullUniverseSectorParameterWrites),
     ("AutoRecorder fighter scan avoids full-universe sector parameter writes", AutoRecorderFighterScanAvoidsFullUniverseSectorParameterWrites),
+    ("Sector save updates reverse warps without copying the universe", SectorSaveAvoidsUniverseSnapshot),
+    ("Sector planet lookup avoids copying the planet registry", PlanetLookupAvoidsRegistrySnapshot),
+    ("Reachable-sector BFS preserves order without per-sector allocations", ReachableSectorBfsAvoidsPerSectorAllocations),
+    ("Shortest paths preserve warp order without universe-sized allocations", ShortestPathAvoidsUniverseAllocations),
+    ("Static array leaves do not retain empty child lists", StaticArrayLeavesAvoidEmptyLists),
+    ("Repeated script labels reuse bounded normalized names", ScriptLabelLookupAvoidsRepeatedAllocations),
     ("AutoRecorder scan shorthand stores expanded counts", AutoRecorderScanShorthandStoresExpandedCounts),
     ("AutoRecorder corporate planet scan reconciles planet locations", AutoRecorderCorporatePlanetScanReconcilesPlanetLocations),
     ("AutoRecorder personal planet scan reconciles planet locations", AutoRecorderPersonalPlanetScanReconcilesPlanetLocations),
     ("AutoRecorder records planet construction status", AutoRecorderRecordsPlanetConstructionStatus),
     ("AutoRecorder records and persists planet colonists", AutoRecorderRecordsAndPersistsPlanetColonists),
+    ("Planet treasuries persist exact Int64 values and known zero", PlanetTreasuryTests.PersistenceAndHelper),
+    ("Treasuries follow confirmed landings and transfer balances", PlanetTreasuryTests.LandingsAndTransfers),
+    ("Treasury parsing rejects invalid data and stale identities", PlanetTreasuryTests.InvalidAndUnattributed),
+    ("Planet scans preserve exact treasury balances", PlanetTreasuryTests.ScansPreserveTreasury),
+    ("Old XDB planet records upgrade with unknown treasuries", PlanetTreasuryTests.LegacyDatabases),
     ("Stale database handle cannot overwrite reset database", StaleDatabaseHandleCannotOverwriteResetDatabase),
     ("Sector parameter scans can run high-volume local work", SectorParameterScansCanRunHighVolumeLocalWork),
     ("High-volume local loops can complete", HighVolumeLocalLoopsCanComplete),
@@ -378,6 +418,64 @@ static void PortCimRevivesAllZeroConstructionSite()
     if (port.ProductAmount.Values.Any(amount => amount != 0) ||
         port.ProductPercent.Values.Any(percent => percent != 0))
         throw new InvalidOperationException("Expected all-zero construction-site amounts and percentages to persist.");
+}
+
+static void PortCimPreservesKnownClasses()
+{
+    using var fixture = DatabaseFixture.Create();
+    ModDatabase database = fixture.Database;
+    SectorData dock = database.GetSector(2849)!;
+    dock.SectorPort = new Port { Name = "Stargate Alpha I", ClassIndex = 9 };
+    database.SaveSector(dock);
+    SectorData ordinary = database.GetSector(500)!;
+    ordinary.SectorPort = new Port { Name = "Known Port", ClassIndex = 4 };
+    database.SaveSector(ordinary);
+    SectorData alpha = database.GetSector(966)!;
+    alpha.SectorPort = new Port { Name = "Alpha Centauri", ClassIndex = 0 };
+    database.SaveSector(alpha);
+
+    var recorder = new AutoRecorder();
+    recorder.RecordLine(":");
+    recorder.RecordLine("  2849      0   0% -    0   0% -    0   0% ");
+    recorder.RecordLine("   500      0   0% -    0   0% -    0   0% ");
+    recorder.RecordLine("   966      0   0% -    0   0% -    0   0% ");
+
+    if (database.GetSector(2849)?.SectorPort is not { ClassIndex: 9 } updatedDock ||
+        !updatedDock.BuyProduct[ProductType.Organics] ||
+        !updatedDock.BuyProduct[ProductType.Equipment] ||
+        database.GetSector(500)?.SectorPort?.ClassIndex != 4 ||
+        database.GetSector(966)?.SectorPort?.ClassIndex != 0 ||
+        database.DBHeader.StarDock != 2849 ||
+        database.DBHeader.AlphaCentauri != 966)
+        throw new InvalidOperationException("CIM commodity data overwrote a known port class or StarDock location.");
+
+    database.SaveDatabase();
+    database.CloseDatabase();
+    database.OpenDatabase(fixture.DatabasePath);
+    if (database.DBHeader.StarDock != 2849 || database.GetSector(2849)?.SectorPort?.ClassIndex != 9 ||
+        database.DBHeader.AlphaCentauri != 966 || database.GetSector(966)?.SectorPort?.ClassIndex != 0)
+        throw new InvalidOperationException("Reloading the database lost StarDock after a port CIM scan.");
+}
+
+static void CommerceReportPreservesStardockClass()
+{
+    using var fixture = DatabaseFixture.Create();
+    ModDatabase database = fixture.Database;
+    SectorData dock = database.GetSector(2849)!;
+    dock.SectorPort = new Port { Name = "Stargate Alpha I", ClassIndex = 9 };
+    database.SaveSector(dock);
+
+    var recorder = new AutoRecorder();
+    recorder.RecordLine("Command [TL=00:00:00]:[2849] (?=Help)? :");
+    recorder.RecordLine("Commerce report for Stargate Alpha I:");
+    recorder.RecordLine("Fuel Ore   Selling   1600    100%       0");
+    recorder.RecordLine("Organics   Buying    1630    100%       0");
+    recorder.RecordLine("Equipment  Buying    2310    100%       0");
+
+    if (database.GetSector(2849)?.SectorPort is not { ClassIndex: 9 } updatedDock ||
+        updatedDock.ProductAmount[ProductType.Equipment] != 2310 ||
+        database.DBHeader.StarDock != 2849)
+        throw new InvalidOperationException("Commerce report commodity data overwrote StarDock's port class.");
 }
 
 static void SeedFriendlyLimpet(ModDatabase database, int sectorNumber, int quantity)
@@ -738,6 +836,170 @@ static void DisabledDebugCategoriesAllocateNothing()
         context.ScriptTraceDebugMode = originalScriptTrace;
         context.VariablePersistenceDebugMode = originalPersistence;
         context.AutoRecorderDebugMode = originalAutoRecorder;
+    }
+}
+
+static void SetVarAvoidsDisabledVerboseFormatting()
+{
+    var method = typeof(ScriptRef).GetMethod(
+        "CmdSetVar", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+        ?? throw new InvalidOperationException("SETVAR handler not found.");
+    var setVar = method.CreateDelegate<ScriptCmdHandler>();
+    var target = new VarParam { Name = "$bulk", Value = "old" };
+    var source = new CmdParam { Value = new string('x', 100_000) };
+    CmdParam[] parameters = [target, source];
+    bool originalVerbose = GlobalModules.VerboseDebugMode;
+    try
+    {
+        GlobalModules.VerboseDebugMode = false;
+        setVar(null!, parameters);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10; i++)
+            setVar(null!, parameters);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        if (target.Value != source.Value)
+            throw new InvalidOperationException("SETVAR changed its assigned value.");
+        if (allocated > 200_000)
+            throw new InvalidOperationException($"Disabled SETVAR tracing allocated {allocated:N0} bytes.");
+    }
+    finally
+    {
+        GlobalModules.VerboseDebugMode = originalVerbose;
+    }
+}
+
+static void SectorSaveAvoidsUniverseSnapshot()
+{
+    using var fixture = DatabaseFixture.Create(sectors: 20_000);
+    ModDatabase database = fixture.Database;
+    SectorData sector = database.GetSector(1234)
+        ?? throw new InvalidOperationException("Test sector was not created.");
+    sector.Warp[0] = 2345;
+    database.SaveSector(sector);
+
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 10; i++)
+        database.SaveSector(sector);
+    long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    if (allocated > 200_000)
+        throw new InvalidOperationException($"Ten sector saves allocated {allocated:N0} bytes.");
+
+    sector.Warp[0] = 3456;
+    database.SaveSector(sector);
+    if (database.GetSector(2345)?.WarpsIn.Contains(1234) != false ||
+        database.GetSector(3456)?.WarpsIn.Contains(1234) != true)
+        throw new InvalidOperationException("Sector save did not update reverse warps.");
+}
+
+static void PlanetLookupAvoidsRegistrySnapshot()
+{
+    using var fixture = DatabaseFixture.Create();
+    ModDatabase database = fixture.Database;
+    for (int i = 1; i <= 2_000; i++)
+        database.SavePlanet(new Planet { Id = i, Name = $"Planet {i}", LastSector = i });
+
+    database.GetPlanetsInSector(100);
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 20; i++)
+    {
+        List<Planet> planets = database.GetPlanetsInSector(100);
+        if (planets.Count != 1 || planets[0].Id != 100)
+            throw new InvalidOperationException("Sector planet lookup returned the wrong planet.");
+    }
+    long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    if (allocated > 200_000)
+        throw new InvalidOperationException($"Twenty planet lookups allocated {allocated:N0} bytes.");
+}
+
+static void ReachableSectorBfsAvoidsPerSectorAllocations()
+{
+    using var fixture = DatabaseFixture.Create(sectors: 5_000);
+    ModDatabase database = fixture.Database;
+    for (int sector = 1; sector < 2_000; sector++)
+        database.GetSector(sector)!.Warp[0] = sector + 1;
+
+    database.GetSector(1)!.Warp[1] = 3;
+    List<int> reachable = database.GetReachableSectorsBreadthFirst(1, new HashSet<int> { 2 });
+    if (reachable.Count != 1_999 || reachable[0] != 1 || reachable[1] != 3 ||
+        reachable[2] != 4 || reachable[^1] != 2_000)
+        throw new InvalidOperationException("Reachable-sector BFS changed its order or avoid behavior.");
+
+    database.GetReachableSectorsBreadthFirst(1);
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 10; i++)
+        database.GetReachableSectorsBreadthFirst(1);
+    long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    if (allocated > 800_000)
+        throw new InvalidOperationException($"Ten reachable-sector traversals allocated {allocated:N0} bytes.");
+}
+
+static void ShortestPathAvoidsUniverseAllocations()
+{
+    using var fixture = DatabaseFixture.Create(sectors: 20_000);
+    ModDatabase database = fixture.Database;
+    for (int sector = 1; sector < 3_000; sector++)
+        database.GetSector(sector)!.Warp[0] = sector + 1;
+    database.GetSector(1)!.Warp[1] = 3;
+    database.GetSector(2)!.Warp[1] = 4;
+    database.GetSector(3)!.Warp[1] = 4;
+
+    List<int> direct = database.CalculatePascalShortestPath(1, 4);
+    if (!direct.SequenceEqual(new[] { 1, 2, 4 }))
+        throw new InvalidOperationException("Shortest path changed stored warp order.");
+    List<int> avoided = database.CalculatePascalShortestPath(1, 4, new HashSet<int> { 1, 2 });
+    if (!avoided.SequenceEqual(new[] { 1, 3, 4 }))
+        throw new InvalidOperationException("Shortest path changed avoid or start-sector semantics.");
+
+    database.CalculatePascalShortestPath(1, 3_000);
+    long before = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 50; i++)
+        database.CalculatePascalShortestPath(1, 3_000);
+    long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+    if (allocated > 2_000_000)
+        throw new InvalidOperationException($"Fifty shortest-path searches allocated {allocated:N0} bytes.");
+}
+
+static void StaticArrayLeavesAvoidEmptyLists()
+{
+    var root = new VarParam { Name = "$array" };
+    root.SetArray(10_000);
+    var field = typeof(VarParam).GetField("_vars", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+    if (root.Vars.Count != 10_000 || field.GetValue(root.Vars[0]) != null)
+        throw new InvalidOperationException("Static array leaves retained empty child lists.");
+    if (root.GetIndexVar(new[] { "100" }).Name != "100")
+        throw new InvalidOperationException("Static array indexing changed.");
+    root.SetArray(10);
+    if (root.VarCount != 10 || root.GetIndexVar(new[] { "10" }).Value != "0")
+        throw new InvalidOperationException("Static array resize changed.");
+    root.Dispose();
+}
+
+static void ScriptLabelLookupAvoidsRepeatedAllocations()
+{
+    string directory = Path.Combine(Path.GetTempPath(), "twx-label-cache-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    string path = Path.Combine(directory, "labels.ts");
+    File.WriteAllText(path, ":entry\npause\n");
+    using var interpreter = new ModInterpreter { ProgramDir = directory, ScriptDirectory = directory };
+    var script = new Script(interpreter);
+    try
+    {
+        script.GetFromFile(path, true);
+        script.GotoLabel("entry");
+        if (!script.LabelExists(":ENTRY"))
+            throw new InvalidOperationException("Case-insensitive label lookup changed.");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10_000; i++)
+            script.GotoLabel("entry");
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        if (allocated > 100_000)
+            throw new InvalidOperationException($"Repeated label lookup allocated {allocated:N0} bytes.");
+    }
+    finally
+    {
+        script.Dispose();
+        Directory.Delete(directory, true);
     }
 }
 

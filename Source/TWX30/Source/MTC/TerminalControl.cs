@@ -67,6 +67,7 @@ public class TerminalControl : Control
     private bool _cursorOn = true;
     private bool _dirtySubscriptionActive;
     private bool _hostWindowMoving;
+    private bool _redrawSuspended;
     private bool _scrollbarVisible;
     private bool _scrollbarHover;
     private bool _scrollbarDragging;
@@ -135,6 +136,7 @@ public class TerminalControl : Control
     /// Set by the owner to forward key bytes to the server.
     /// </summary>
     public Action<byte[]>? SendInput { get; set; }
+    internal Action? InteractiveInput { get; set; }
     public event Action<TerminalControl, int, int>? ViewportSizeChanged;
 
     public static IReadOnlyList<string> SupportedMacroHotkeys { get; } =
@@ -248,6 +250,23 @@ public class TerminalControl : Control
         InvalidateVisual();
     }
 
+    public void SetRedrawSuspended(bool suspended)
+    {
+        if (_redrawSuspended == suspended)
+            return;
+
+        _redrawSuspended = suspended;
+        if (suspended)
+        {
+            Interlocked.Exchange(ref _redrawQueued, 0);
+            return;
+        }
+
+        InvalidateVisibleRowCache();
+        InvalidateVisual();
+        RequestRedraw();
+    }
+
     private void EnsureDirtySubscription()
     {
         // Tab rebinding can change the buffer after this view was detached.
@@ -300,6 +319,8 @@ public class TerminalControl : Control
         ApplyViewportPixelSize();
         InvalidateMeasure();
     }
+
+    internal bool PreserveScrollbackOnHeightResize { get; set; }
 
     private void ApplyViewportPixelSize()
     {
@@ -361,7 +382,7 @@ public class TerminalControl : Control
         if (newCols != _buffer.Columns || newRows != _buffer.Rows)
         {
             InvalidateVisibleRowCache();
-            _buffer.Resize(newCols, newRows);
+            _buffer.Resize(newCols, newRows, PreserveScrollbackOnHeightResize);
         }
 
         if (newCols != _reportedColumns || newRows != _reportedRows)
@@ -506,6 +527,11 @@ public class TerminalControl : Control
     public void RequestRedraw()
     {
         Diagnostics?.Invoke("terminal.redraw.request");
+        if (_redrawSuspended)
+        {
+            Interlocked.Exchange(ref _redrawQueued, 0);
+            return;
+        }
         if (!_buffer.Dirty || Interlocked.Exchange(ref _redrawQueued, 1) != 0)
         {
             Diagnostics?.Invoke("terminal.redraw.coalesced");
@@ -516,7 +542,7 @@ public class TerminalControl : Control
         Dispatcher.UIThread.Post(() =>
         {
             Diagnostics?.Invoke("terminal.redraw.run");
-            if (_hostWindowMoving || VisualRoot is null)
+            if (_redrawSuspended || _hostWindowMoving || VisualRoot is null)
             {
                 Interlocked.Exchange(ref _redrawQueued, 0);
                 return;
@@ -657,13 +683,30 @@ public class TerminalControl : Control
     {
         SyncScrollAnchorToLatest();
         if (_scrollOffset != 0) { _scrollOffset = 0; InvalidateVisual(); }
-        SendInput?.Invoke(bytes);
+        if (SendInput is { } send)
+        {
+            InteractiveInput?.Invoke();
+            send(bytes);
+        }
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
         bool primaryModifier = e.KeyModifiers.HasFlag(KeyModifiers.Control) ||
                                e.KeyModifiers.HasFlag(KeyModifiers.Meta);
+
+        if (e.KeyModifiers == KeyModifiers.None && e.Key is Key.PageUp or Key.PageDown)
+        {
+            SyncScrollAnchorToLatest();
+            int page = Math.Max(1, _buffer.Rows - 1);
+            int delta = e.Key == Key.PageUp ? page : -page;
+            _scrollOffset = Math.Clamp(_scrollOffset + delta, 0, _buffer.ScrollbackCount);
+            _scrollAccumulator = 0;
+            ShowScrollbar();
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
 
         // Ctrl+C: copy selection if active — works even when disconnected
         if (primaryModifier && e.Key == Key.C)

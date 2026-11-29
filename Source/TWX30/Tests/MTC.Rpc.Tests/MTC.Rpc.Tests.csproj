@@ -8,6 +8,7 @@
     <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
   </PropertyGroup>
   <ItemGroup>
+    <None Update="MombotPlanningHeldOut.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../Source/MTC/MTC.csproj" AdditionalProperties="SelfContained=false;PublishSingleFile=false" />
   </ItemGroup>
 </Project>

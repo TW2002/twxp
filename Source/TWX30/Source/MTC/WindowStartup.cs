@@ -160,12 +160,15 @@ public partial class MainWindow
             RequestNativeDockMenuRefresh(force: true);
             _ = EnsureSharedPathsConfiguredAsync();
             _ = RecoverPreviousOpenTabsOnStartupAsync();
+            StartMtcScheduler();
             QueueStartupMtcUpdateCheck();
+            Dispatcher.UIThread.Post(ShowReleaseNotesOnFirstRun, DispatcherPriority.Background);
         };
         Activated += (_, _) => RequestActiveTerminalFocusForWindowActivation();
         Closed    += (_, _) =>
         {
             _mainWindowClosing = true;
+            StopMtcScheduler();
             SaveAllTabNotesNow();
             PersistOpenMtcTabsToRecents();
             _notesSaveTimer?.Stop();
@@ -185,8 +188,6 @@ public partial class MainWindow
             StopOwnedChildProcesses();
             StopAllMtcTabSessions();
             _proxyCts?.Cancel();
-            _jsonRpcServer?.Dispose();
-            _jsonRpcServer = null;
             foreach (var tab in _mtcTabs.ToArray())
             {
                 try { tab.PythonScripts.Dispose(); } catch { }

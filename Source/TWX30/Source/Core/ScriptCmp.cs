@@ -111,21 +111,19 @@ namespace TWXProxy.Core
     public class VarParam : CmdParam
     {
         private string _name = string.Empty;
-        private List<VarParam> _vars;
+        private List<VarParam>? _vars;
         private int _arraySize;
-
-        public VarParam()
-        {
-            _vars = new List<VarParam>();
-        }
 
         public override void Dispose()
         {
             // Free all index element variables
-            for (int i = _vars.Count - 1; i >= 0; i--)
+            if (_vars != null)
             {
-                _vars[i].Dispose(); // Recursive call
-                _vars.RemoveAt(i);
+                for (int i = _vars.Count - 1; i >= 0; i--)
+                {
+                    _vars[i].Dispose(); // Recursive call
+                    _vars.RemoveAt(i);
+                }
             }
             _name = string.Empty;
             base.Dispose();
@@ -134,8 +132,9 @@ namespace TWXProxy.Core
         public int AddVar(VarParam newVar)
         {
             // Link up an index element variable
-            _vars.Add(newVar);
-            return _vars.Count - 1;
+            var vars = _vars ??= new List<VarParam>();
+            vars.Add(newVar);
+            return vars.Count - 1;
         }
 
         public VarParam GetIndexVar(string[] indexes) => GetIndexVar(indexes, 0);
@@ -161,7 +160,7 @@ namespace TWXProxy.Core
                     throw new Exception($"Static array index '{indexes[offset]}' is out of range (must be 1-{_arraySize})");
                 }
 
-                return _vars[i - 1].GetIndexVar(indexes, offset + 1);
+                return _vars![i - 1].GetIndexVar(indexes, offset + 1);
             }
             else
             {
@@ -169,10 +168,13 @@ namespace TWXProxy.Core
                 string key = indexes[offset];
                 if (key.Length >= 2 && key[0] == '"' && key[^1] == '"')
                     key = key.Substring(1, key.Length - 2);
-                foreach (var v in _vars)
+                if (_vars != null)
                 {
-                    if (string.Equals(v.Name, key, StringComparison.OrdinalIgnoreCase))
-                        return v.GetIndexVar(indexes, offset + 1);
+                    foreach (var v in _vars)
+                    {
+                        if (string.Equals(v.Name, key, StringComparison.OrdinalIgnoreCase))
+                            return v.GetIndexVar(indexes, offset + 1);
+                    }
                 }
 
                 // Variable not found in index - make a new one
@@ -188,12 +190,15 @@ namespace TWXProxy.Core
                 return;
 
             _arraySize = dimensions[0];
+            if (_arraySize <= 0 && _vars == null)
+                return;
+            var vars = _vars ??= new List<VarParam>();
 
             // First, delete any existing Vars above ArraySize
-            for (int i = _vars.Count - 1; i >= _arraySize; i--)
+            for (int i = vars.Count - 1; i >= _arraySize; i--)
             {
-                _vars[i].Dispose();
-                _vars.RemoveAt(i);
+                vars[i].Dispose();
+                vars.RemoveAt(i);
             }
 
             // Build variables up until size limit
@@ -202,7 +207,7 @@ namespace TWXProxy.Core
                 for (int i = 0; i < dimensions[0]; i++)
                 {
                     // See if an Item already exists
-                    if (i >= _vars.Count)
+                    if (i >= vars.Count)
                     {
                         var newVar = new VarParam { Name = (i + 1).ToString(), Value = "0" };
                         AddVar(newVar);
@@ -210,18 +215,18 @@ namespace TWXProxy.Core
                     else
                     {
                         // Clear existing variable
-                        _vars[i].Name = (i + 1).ToString();
-                        _vars[i].Value = "0";
+                        vars[i].Name = (i + 1).ToString();
+                        vars[i].Value = "0";
                     }
 
-                    if (dimensions.Length > 1 || _vars[i]._vars.Count > 0)
+                    if (dimensions.Length > 1 || vars[i].VarCount > 0)
                     {
                         // We have sub-dimensions
                         int[] nextDimen = dimensions.Length == 1
                             ? new[] { 0 }
                             : dimensions.Skip(1).ToArray();
 
-                        _vars[i].SetArray(nextDimen);
+                        vars[i].SetArray(nextDimen);
                     }
                 }
             }
@@ -234,16 +239,19 @@ namespace TWXProxy.Core
         public void SetArrayFromStrings(List<string> strings)
         {
             _arraySize = strings.Count;
+            if (_arraySize == 0 && _vars == null)
+                return;
+            var vars = _vars ??= new List<VarParam>();
 
-            for (int i = _vars.Count - 1; i >= _arraySize; i--)
+            for (int i = vars.Count - 1; i >= _arraySize; i--)
             {
-                _vars[i].Dispose();
-                _vars.RemoveAt(i);
+                vars[i].Dispose();
+                vars.RemoveAt(i);
             }
 
             for (int i = 0; i < _arraySize; i++)
             {
-                if (i >= _vars.Count)
+                if (i >= vars.Count)
                 {
                     var newVar = new VarParam
                     {
@@ -254,11 +262,11 @@ namespace TWXProxy.Core
                 }
                 else
                 {
-                    _vars[i].Name = (i + 1).ToString();
-                    _vars[i].Value = strings[i];
-                    if (_vars[i]._vars.Count > 0)
+                    vars[i].Name = (i + 1).ToString();
+                    vars[i].Value = strings[i];
+                    if (vars[i].VarCount > 0)
                     {
-                        _vars[i].SetArray(0);
+                        vars[i].SetArray(0);
                     }
                 }
             }
@@ -267,16 +275,19 @@ namespace TWXProxy.Core
         public void SetMultiArraysFromStringsLists(List<List<string>> listArray)
         {
             _arraySize = listArray.Count;
+            if (_arraySize == 0 && _vars == null)
+                return;
+            var vars = _vars ??= new List<VarParam>();
 
-            for (int i = _vars.Count - 1; i >= _arraySize; i--)
+            for (int i = vars.Count - 1; i >= _arraySize; i--)
             {
-                _vars[i].Dispose();
-                _vars.RemoveAt(i);
+                vars[i].Dispose();
+                vars.RemoveAt(i);
             }
 
             for (int i = 0; i < _arraySize; i++)
             {
-                if (i >= _vars.Count)
+                if (i >= vars.Count)
                 {
                     var newVar = new VarParam
                     {
@@ -287,11 +298,11 @@ namespace TWXProxy.Core
                 }
                 else
                 {
-                    _vars[i].Name = (i + 1).ToString();
-                    _vars[i].Value = (listArray[i].Count - 1).ToString();
+                    vars[i].Name = (i + 1).ToString();
+                    vars[i].Value = (listArray[i].Count - 1).ToString();
                 }
 
-                _vars[i].SetArrayFromStrings(listArray[i]);
+                vars[i].SetArrayFromStrings(listArray[i]);
             }
         }
 
@@ -304,7 +315,7 @@ namespace TWXProxy.Core
             GlobalModules.Server?.BroadcastLiteral(
                 $"{tab}{AnsiCodes.ANSI_15}\"{AnsiCodes.ANSI_7}{Name}{AnsiCodes.ANSI_15}\" = \"{AnsiCodes.ANSI_7}{Value}{AnsiCodes.ANSI_15}\"\r\n");
 
-            if (_vars.Count > 0)
+            if (_vars is { Count: > 0 })
             {
                 // Dump array contents
                 string arrayType = _arraySize > 0 ? "Static" : "Dynamic";
@@ -330,7 +341,11 @@ namespace TWXProxy.Core
             set => _arraySize = value;
         }
 
-        public List<VarParam> Vars => _vars;
+        public int VarCount => _vars?.Count ?? 0;
+
+        public IReadOnlyList<VarParam> Children => _vars ?? (IReadOnlyList<VarParam>)Array.Empty<VarParam>();
+
+        public List<VarParam> Vars => _vars ??= new List<VarParam>();
     }
 
     /// <summary>

@@ -31,6 +31,7 @@ using System.Globalization;
 using System.Diagnostics;
 using System.Text;
 using System.Threading.Tasks;
+using System.Runtime.CompilerServices;
 
 namespace TWXProxy.Core
 {
@@ -39,6 +40,18 @@ namespace TWXProxy.Core
     /// </summary>
     public partial class ScriptRef
     {
+        private sealed class ReadFileCache
+        {
+            public readonly object Sync = new();
+            public string? Path;
+            public DateTime LastWriteTimeUtc;
+            public long Length;
+            public string[] Lines = Array.Empty<string>();
+        }
+
+        // TWX27 retains the last READ file. Isolate that bounded cache per game.
+        private static readonly ConditionalWeakTable<TwxRuntimeContext, ReadFileCache> ReadFileCaches = new();
+
         #region Helper Methods
 
         private static void ConvertToNumber(string s, out int number)
@@ -543,27 +556,27 @@ namespace TWXProxy.Core
 
             string varName = (parameters[0] is VarParam vp) ? vp.Name
                 : (parameters[0] is ProgVarParam pvp) ? $"PV:{pvp.Name}" : "???";
-            string oldValue = parameters[0].Value;
-
-            // Skip verbose logging for compiler-generated temporaries ($$__cond*, $$__math*)
-            if (!varName.Contains("$$__cond") && !varName.Contains("$$__math"))
+            if (GlobalModules.VerboseDebugMode)
             {
-                string svHash = (parameters[0] is VarParam svp) ? $"@{svp.GetHashCode():X8}"
-                    : (parameters[0] is ProgVarParam pvph) ? $"@{pvph.GetHashCode():X8}" : "";
-                // Log source params with their identity so aliasing is visible
-                var srcInfo = new System.Text.StringBuilder();
-                for (int i = 1; i < parameters.Length; i++)
+                string oldValue = parameters[0].Value;
+                // Skip verbose source details for compiler-generated temporaries.
+                if (!varName.Contains("$$__cond") && !varName.Contains("$$__math"))
                 {
-                    string srcName = (parameters[i] is VarParam sp) ? $"${sp.Name}@{sp.GetHashCode():X8}"
-                        : (parameters[i] is ProgVarParam spp) ? $"PV:{spp.Name}"
-                        : $"const";
-                    srcInfo.Append($" src[{i}]={srcName}='{parameters[i].Value}'");
-                }
-                if (GlobalModules.VerboseDebugMode)
+                    string svHash = (parameters[0] is VarParam svp) ? $"@{svp.GetHashCode():X8}"
+                        : (parameters[0] is ProgVarParam pvph) ? $"@{pvph.GetHashCode():X8}" : "";
+                    var srcInfo = new System.Text.StringBuilder();
+                    for (int i = 1; i < parameters.Length; i++)
+                    {
+                        string srcName = (parameters[i] is VarParam sp) ? $"${sp.Name}@{sp.GetHashCode():X8}"
+                            : (parameters[i] is ProgVarParam spp) ? $"PV:{spp.Name}"
+                            : "const";
+                        srcInfo.Append($" src[{i}]={srcName}='{parameters[i].Value}'");
+                    }
                     GlobalModules.ScriptTraceDebugLog($"[SETVAR] {varName}{svHash}: '{oldValue}' → '{result}'{srcInfo}\n");
+                }
+                else
+                    GlobalModules.ScriptTraceDebugLog($"[SETVAR] {varName}: '{oldValue}' → '{result}'\n");
             }
-            else if (GlobalModules.VerboseDebugMode)
-                GlobalModules.ScriptTraceDebugLog($"[SETVAR] {varName}: '{oldValue}' → '{result}'\n");
             if (parameters.Length == 2 && parameters[1].IsNumeric)
                 UpdateParam(parameters[0], parameters[1].DecValue, parameters[1].SigDigits);
             else
@@ -582,20 +595,25 @@ namespace TWXProxy.Core
         private static CmdAction CmdConcat(object script, CmdParam[] parameters)
         {
             // CMD: concat var <values...>
-            string varName = (parameters[0] is VarParam vp) ? vp.Name
-                : (parameters[0] is ProgVarParam pvp) ? $"PV:{pvp.Name}" : "???";
-            string oldValue = parameters[0].Value;
-            // Log all source params so we can see exactly what is being appended and from what variable
-            var srcDescs = new System.Text.StringBuilder();
+            bool verbose = GlobalModules.VerboseDebugMode;
+            string varName = verbose
+                ? (parameters[0] is VarParam vp) ? vp.Name
+                    : (parameters[0] is ProgVarParam pvp) ? $"PV:{pvp.Name}" : "???"
+                : string.Empty;
+            string oldValue = verbose ? parameters[0].Value : string.Empty;
+            System.Text.StringBuilder? srcDescs = verbose ? new System.Text.StringBuilder() : null;
             for (int i = 1; i < parameters.Length; i++)
             {
-                string srcName = (parameters[i] is VarParam svp) ? $"${svp.Name}@{svp.GetHashCode():X8}"
-                    : (parameters[i] is ProgVarParam spvp) ? $"PV:{spvp.Name}"
-                    : $"const";
-                srcDescs.Append($" src[{i}]={srcName}='{parameters[i].Value}'");
+                if (srcDescs is not null)
+                {
+                    string srcName = (parameters[i] is VarParam svp) ? $"${svp.Name}@{svp.GetHashCode():X8}"
+                        : (parameters[i] is ProgVarParam spvp) ? $"PV:{spvp.Name}"
+                        : "const";
+                    srcDescs.Append($" src[{i}]={srcName}='{parameters[i].Value}'");
+                }
                 parameters[0].Value += parameters[i].Value;
             }
-            if (GlobalModules.VerboseDebugMode)
+            if (verbose)
                 GlobalModules.ScriptTraceDebugLog($"[CONCAT] {varName}@{parameters[0].GetHashCode():X8}: '{oldValue}' → '{parameters[0].Value}'{srcDescs}\n");
             return CmdAction.None;
         }
@@ -915,9 +933,9 @@ namespace TWXProxy.Core
                 yield break;
             }
 
-            for (int i = 0; i < sourceVar.Vars.Count; i++)
+            for (int i = 0; i < sourceVar.VarCount; i++)
             {
-                string value = sourceVar.Vars[i].Value;
+                string value = sourceVar.Children[i].Value;
                 if (string.Equals(value, "0", StringComparison.Ordinal))
                     yield break;
 
@@ -1345,23 +1363,44 @@ namespace TWXProxy.Core
             // CMD: read <filename> var <linenum>
             // Pascal TWX returns "EOF" when line number is past end of file or file doesn't exist.
             // This is the sentinel used by while ($var <> "EOF") loops.
-            try
+            ReadFileCache cache = ReadFileCaches.GetValue(CurrentScriptContext(script), static _ => new ReadFileCache());
+            lock (cache.Sync)
             {
-                string path = Utility.ResolveExistingFilePath(parameters[0].Value, GlobalModules.ProgramDir)
-                    ?? Utility.ResolvePlatformPath(parameters[0].Value, GlobalModules.ProgramDir);
-                // TWX script file I/O is byte-oriented legacy text. Latin1 keeps
-                // high bytes intact so DOS ANSI/CP437 art survives READ.
-                string[] lines = File.ReadAllLines(path, System.Text.Encoding.Latin1);
-                int lineNum = (int)parameters[2].DecValue;
+                try
+                {
+                    string path = Utility.ResolveExistingFilePath(parameters[0].Value, GlobalModules.ProgramDir)
+                        ?? Utility.ResolvePlatformPath(parameters[0].Value, GlobalModules.ProgramDir);
+                    var file = new FileInfo(path);
+                    if (!file.Exists)
+                    {
+                        cache.Path = null;
+                        cache.Lines = Array.Empty<string>();
+                        parameters[1].Value = "EOF";
+                        return CmdAction.None;
+                    }
 
-                if (lineNum >= 1 && lineNum <= lines.Length)
-                    parameters[1].Value = lines[lineNum - 1];
-                else
+                    if (!string.Equals(cache.Path, path, StringComparison.Ordinal) ||
+                        cache.LastWriteTimeUtc != file.LastWriteTimeUtc || cache.Length != file.Length)
+                    {
+                        // Keep READ byte-oriented, including DOS ANSI/CP437 high bytes.
+                        string[] lines = File.ReadAllLines(path, Encoding.Latin1);
+                        cache.Path = path;
+                        cache.LastWriteTimeUtc = file.LastWriteTimeUtc;
+                        cache.Length = file.Length;
+                        cache.Lines = lines;
+                    }
+
+                    int lineNum = (int)parameters[2].DecValue;
+                    parameters[1].Value = lineNum >= 1 && lineNum <= cache.Lines.Length
+                        ? cache.Lines[lineNum - 1]
+                        : "EOF";
+                }
+                catch
+                {
+                    cache.Path = null;
+                    cache.Lines = Array.Empty<string>();
                     parameters[1].Value = "EOF";
-            }
-            catch
-            {
-                parameters[1].Value = "EOF";
+                }
             }
             return CmdAction.None;
         }

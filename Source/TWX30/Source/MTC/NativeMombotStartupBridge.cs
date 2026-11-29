@@ -7,6 +7,11 @@ namespace MTC;
 
 internal static class NativeMombotStartupBridge
 {
+    // A script-stop callback can carry the halted script's CURRENTLINE through AsyncLocal.
+    // Native startup needs the connection's current line, not that trigger snapshot.
+    public static string GetServerLine(TwxRuntimeContext? context)
+        => (context ?? GlobalModules.CurrentContext).CurrentLine;
+
     // 0 = idle, 1 = running, 2 = running with another pass requested.
     public static bool RequestStartupWatch(ref int state)
     {

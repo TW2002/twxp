@@ -148,7 +148,7 @@ public sealed class QuickMacroPlayOverlay : Border
         _countTextBox = new TextBox
         {
             Text = "1",
-            Width = 48,
+            Width = 84,
             Height = 30,
             VerticalAlignment = VerticalAlignment.Center,
             Background = BgPanelSoft,
@@ -231,6 +231,18 @@ public sealed class QuickMacroPlayOverlay : Border
 
     public int PlayCount => ParsePlayCount();
     public string MacroText => _macroTextBox.Text ?? string.Empty;
+
+    public void SetFrameWidth(double width)
+    {
+        if (Math.Abs(Width - width) < 0.5)
+            return;
+
+        MinWidth = 0;
+        MaxWidth = double.PositiveInfinity;
+        Width = width;
+        MinWidth = width;
+        MaxWidth = width;
+    }
 
     public void SetMacroText(string macro)
     {
@@ -355,7 +367,7 @@ public sealed class QuickMacroPlayOverlay : Border
         if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int count))
             count = 1;
 
-        count = Math.Clamp(count, 1, 1000);
+        count = Math.Max(count, 1);
         string normalized = count.ToString(CultureInfo.InvariantCulture);
         if (!string.Equals(_countTextBox.Text, normalized, StringComparison.Ordinal))
             _countTextBox.Text = normalized;

@@ -83,6 +83,8 @@ internal sealed class MtcRpcBridge
     public required Func<int, Task<GameAgentContextSnapshot>> GetContextAsync { get; init; }
     public required Func<int, bool, Task<IReadOnlyList<GameAgentEvent>>> GetRecentEventsAsync { get; init; }
     public required Func<int, Task<GameAgentSectorSnapshot?>> QuerySectorAsync { get; init; }
+    public Func<string, int, Task<MtcRpcPortSnapshot>>? GetPortAsync { get; init; }
+    public Func<MtcRpcPortUpdate, Task<MtcRpcPortSnapshot>>? UpdatePortAsync { get; init; }
     public required Func<Task<IReadOnlyList<GameAgentRunningScriptSnapshot>>> ListScriptsAsync { get; init; }
     public required Func<string?, Task<MtcRpcDebugSnapshot>> GetDebugSettingsAsync { get; init; }
     public required Func<string, IReadOnlyDictionary<string, bool>, Task<MtcRpcDebugSnapshot>> SetDebugSettingsAsync { get; init; }

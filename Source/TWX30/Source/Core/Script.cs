@@ -353,6 +353,11 @@ namespace TWXProxy.Core
             LoadInternal(filename, silent, null, null);
         }
 
+        public void Load(string filename, bool silent, Action<Script> beforeExecute)
+        {
+            LoadInternal(filename, silent, null, beforeExecute);
+        }
+
         public void LoadAtLabel(string filename, bool silent, string entryLabel)
         {
             LoadInternal(filename, silent, entryLabel, null);
@@ -636,6 +641,8 @@ namespace TWXProxy.Core
             }
             // Match Pascal: ProgramEvent('SCRIPT STOPPED', Script.Cmp.ScriptFile, TRUE)
             string scriptName = script.LoadEventName ?? script.Compiler?.ScriptFile ?? string.Empty;
+            var stopped = new ScriptStoppedEventArgs(
+                script.ScriptName, script.Compiler?.ScriptFile ?? scriptName, script.System, script.IsBot);
 
             GlobalModules.DebugLog($"[Script.Stop] Stopping script='{scriptName}'\n");
             GlobalModules.FlushDebugLog();
@@ -667,7 +674,7 @@ namespace TWXProxy.Core
             ProgramEvent("SCRIPT STOPPED", scriptName, true);
 
             if (GlobalModules.TWXServer is GameInstance gameServer)
-                gameServer.NotifyScriptStop();
+                gameServer.NotifyScriptStop(stopped);
         }
 
         private bool IsScriptStillAtIndex(int index, Script script)
@@ -1825,6 +1832,8 @@ namespace TWXProxy.Core
         private string _currentAnsiTextLine = string.Empty;
         private bool _hasCurrentTextContext;
         private ScriptCmp? _cmp;
+        private readonly object _labelLookupLock = new();
+        private readonly Dictionary<(int ScriptId, string Label), string> _labelLookupCache = new();
         private ModInterpreter _owner;
 #pragma warning disable CS0169 // Field is never used
         private int _decimalPrecision;
@@ -1939,6 +1948,9 @@ namespace TWXProxy.Core
 
             _cmdParams.Clear();
 
+            lock (_labelLookupLock)
+                _labelLookupCache.Clear();
+
             // Clear this script's in-memory var cache so stale savevar values
             // don't carry over if the same script is reloaded in this session.
             ScriptRef.ClearVarsForScript(PersistenceId);
@@ -1992,6 +2004,9 @@ namespace TWXProxy.Core
         {
             if (_cmp == null)
                 throw new Exception("Script compiler not initialized");
+
+            lock (_labelLookupLock)
+                _labelLookupCache.Clear();
 
             if (compile)
             {
@@ -4701,6 +4716,13 @@ namespace TWXProxy.Core
             if (string.IsNullOrEmpty(normalized))
                 throw new ScriptException($"Bad goto label '{label}'");
 
+            var cacheKey = (_execScriptID, normalized);
+            lock (_labelLookupLock)
+            {
+                if (_labelLookupCache.TryGetValue(cacheKey, out string? cached))
+                    return cached;
+            }
+
             if (!normalized.StartsWith(':'))
                 normalized = ":" + normalized;
 
@@ -4717,7 +4739,13 @@ namespace TWXProxy.Core
             else if (normalized.StartsWith(":~", StringComparison.Ordinal))
                 normalized = ":" + normalized.Substring(2);
 
-            return normalized.Substring(1);
+            normalized = normalized.Substring(1);
+            lock (_labelLookupLock)
+            {
+                if (_labelLookupCache.Count < 512)
+                    _labelLookupCache.TryAdd(cacheKey, normalized);
+            }
+            return normalized;
         }
 
         public void GotoLabel(string label)
@@ -4987,10 +5015,10 @@ namespace TWXProxy.Core
             variables.Add(new ScriptVariableInfo(
                 displayName,
                 value,
-                param.Vars.Count > 0,
+                param.VarCount > 0,
                 depth));
 
-            foreach (var child in param.Vars)
+            foreach (var child in param.Children)
             {
                 AppendVariableSnapshot(
                     variables,
@@ -5039,9 +5067,9 @@ namespace TWXProxy.Core
         {
             var cmp = _cmp;
             if (cmp == null) return false;
-            foreach (var param in cmp.ParamList.ToArray())
+            foreach (var param in cmp.ParamList)
             {
-                if (param is VarParam vp && vp.Name == varName && vp.Vars.Count == 0)
+                if (param is VarParam vp && vp.Name == varName && vp.VarCount == 0)
                 {
                     string old = vp.Value;
                     vp.Value = value;
@@ -5056,10 +5084,10 @@ namespace TWXProxy.Core
         {
             var cmp = _cmp;
             if (cmp == null) return false;
-            foreach (var param in cmp.ParamList.ToArray())
+            foreach (var param in cmp.ParamList)
             {
                 if (param is VarParam vp &&
-                    vp.Vars.Count == 0 &&
+                    vp.VarCount == 0 &&
                     string.Equals(vp.Name, varName, StringComparison.OrdinalIgnoreCase))
                 {
                     string old = vp.Value;

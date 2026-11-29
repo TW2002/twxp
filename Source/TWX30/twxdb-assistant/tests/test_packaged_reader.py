@@ -27,6 +27,8 @@ def planet_record(number, version):
         data += b'\x00\x00' + struct.pack('<i', -1)
     if version >= 19:
         data += struct.pack('<iii', -1, 12000, 250000)
+    if version >= 20:
+        data += struct.pack('<q', 1414593112947 if number == 1 else -1)
     return data
 
 
@@ -42,7 +44,7 @@ class PackagedReaderTests(unittest.TestCase):
         )
 
     def test_consecutive_planets_stay_aligned(self):
-        for version in (17, 18, 19):
+        for version in (17, 18, 19, 20):
             with self.subTest(version=version):
                 data = planet_record(1, version) + planet_record(2, version)
                 reader = self.reader.XdbReader(data)
@@ -53,13 +55,14 @@ class PackagedReaderTests(unittest.TestCase):
                     self.assertEqual(planet['fuel_colonists'], -1)
                     self.assertEqual(planet['org_colonists'], 12000 if version >= 19 else -1)
                     self.assertEqual(planet['equ_colonists'], 250000 if version >= 19 else -1)
+                    self.assertEqual(planet['treasury'], 1414593112947 if version >= 20 and planet['id'] == 1 else -1)
                 self.assertEqual(reader.pos, len(data))
 
     def test_future_version_requests_package_update(self):
         path = Path(self.temporary.name) / 'future.xdb'
         path.write_bytes(b'')
-        with patch.object(self.reader, 'read_header', return_value={'version': 20}):
-            with self.assertRaisesRegex(ValueError, 'Update the TWXDB Assistant package'):
+        with patch.object(self.reader, 'read_header', return_value={'version': 21}):
+            with self.assertRaisesRegex(ValueError, r'future\.xdb uses XDB version 21.*version 20.*Update.*restart'):
                 self.reader.load_xdb(path)
 
 

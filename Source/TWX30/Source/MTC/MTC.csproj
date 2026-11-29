@@ -29,6 +29,16 @@
     <AvaloniaResource Include="mombot/mombot.png" />
     <EmbeddedResource Include="Python/mtc.py" LogicalName="MTC.Python.mtc.py" />
     <EmbeddedResource Include="Data/tw2002-edits.json" LogicalName="MTC.Data.tw2002-edits.json" />
+    <EmbeddedResource Include="ReleaseNotes.txt" LogicalName="MTC.ReleaseNotes.txt" />
+    <EmbeddedResource Include="../../docs/tradewars-rag/knowledge/gameplay-formulas-and-mechanics.md" LogicalName="MTC.TradeWars.gameplay-formulas-and-mechanics.md" />
+    <EmbeddedResource Include="../../docs/tradewars-rag/knowledge/server-prompts-and-menus.md" LogicalName="MTC.TradeWars.server-prompts-and-menus.md" />
+    <EmbeddedResource Include="../../docs/tradewars-rag/knowledge/twx-runtime-and-triggers.md" LogicalName="MTC.TradeWars.twx-runtime-and-triggers.md" />
+    <EmbeddedResource Include="../../docs/tradewars-rag/knowledge/transaction-log-evidence.md" LogicalName="MTC.TradeWars.transaction-log-evidence.md" />
+    <EmbeddedResource Include="../../docs/tradewars-rag/knowledge/mombot-script-standards.md" LogicalName="MTC.TradeWars.mombot-script-standards.md" />
+    <EmbeddedResource Include="../../docs/tradewars-rag/knowledge/topology-grid-and-defense.md" LogicalName="MTC.TradeWars.topology-grid-and-defense.md" />
+    <EmbeddedResource Include="../../docs/tradewars-rag/knowledge/twx-runtime-surface.md" LogicalName="MTC.TradeWars.twx-runtime-surface.md" />
+    <EmbeddedResource Include="../../docs/tradewars-rag/knowledge/server-script-diagnosis-playbook.md" LogicalName="MTC.TradeWars.server-script-diagnosis-playbook.md" />
+    <EmbeddedResource Include="../../docs/tradewars-rag/knowledge/script-prompt-catalog.md" LogicalName="MTC.TradeWars.script-prompt-catalog.md" />
     <None Include="Data/tw2002-edits.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Installer\Windows\Assets\mtc2.ico" Visible="false" />
   </ItemGroup>
@@ -46,8 +56,13 @@
   <ItemGroup>
     <ProjectReference Include="../TWXProxy.csproj" />
     <InternalsVisibleTo Include="MTC.Rpc.Tests" />
+    <InternalsVisibleTo Include="MTC.GameAgent.Threading.Tests" />
     <InternalsVisibleTo Include="MTC.Desktop.Player.Tests" />
     <InternalsVisibleTo Include="MTC.ScriptWindows.Tests" />
+    <InternalsVisibleTo Include="MTC.CommandDeckStatus.Tests" />
+    <InternalsVisibleTo Include="MTC.DisplayPipeline.Tests" />
+    <InternalsVisibleTo Include="MTC.ReleaseNotes.Tests" />
+    <InternalsVisibleTo Include="MTC.Scheduler.Tests" />
   </ItemGroup>
 
 </Project>

@@ -275,10 +275,10 @@ public partial class MainWindow : Window
     private Button? _commSubspaceTabButton;
     private Button? _commPrivateTabButton;
     private Button? _commEventsTabButton;
-    private TextBlock? _commFedTextBlock;
-    private TextBlock? _commSubspaceTextBlock;
-    private TextBlock? _commPrivateTextBlock;
-    private TextBlock? _commEventsTextBlock;
+    private SelectableTextBlock? _commFedTextBlock;
+    private SelectableTextBlock? _commSubspaceTextBlock;
+    private SelectableTextBlock? _commPrivateTextBlock;
+    private SelectableTextBlock? _commEventsTextBlock;
     private ScrollViewer? _commFedScrollViewer;
     private ScrollViewer? _commSubspaceScrollViewer;
     private ScrollViewer? _commPrivateScrollViewer;
@@ -296,10 +296,10 @@ public partial class MainWindow : Window
     private Button? _deckCommSubspaceTabButton;
     private Button? _deckCommPrivateTabButton;
     private Button? _deckCommEventsTabButton;
-    private TextBlock? _deckCommFedTextBlock;
-    private TextBlock? _deckCommSubspaceTextBlock;
-    private TextBlock? _deckCommPrivateTextBlock;
-    private TextBlock? _deckCommEventsTextBlock;
+    private SelectableTextBlock? _deckCommFedTextBlock;
+    private SelectableTextBlock? _deckCommSubspaceTextBlock;
+    private SelectableTextBlock? _deckCommPrivateTextBlock;
+    private SelectableTextBlock? _deckCommEventsTextBlock;
     private ScrollViewer? _deckCommFedScrollViewer;
     private ScrollViewer? _deckCommSubspaceScrollViewer;
     private ScrollViewer? _deckCommPrivateScrollViewer;
@@ -444,6 +444,7 @@ public partial class MainWindow : Window
     private TextBlock _deckValName     = new();
     private TextBlock _deckValSector   = new();
     private Border    _deckValSectorHighlight = new();
+    private Border    _deckSectorBustIndicator = new();
     private TextBlock _deckValTurns    = new();
     private TextBlock _deckValExper    = new();
     private TextBlock _deckValAlignm   = new();

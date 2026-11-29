@@ -374,6 +374,7 @@ def read_planet(reader: XdbReader, version: int) -> dict[str, Any]:
         "fuel_colonists": -1,
         "org_colonists": -1,
         "equ_colonists": -1,
+        "treasury": -1,
         "construction_known": False,
         "construction_type": "",
         "construction_days": -1,
@@ -392,6 +393,8 @@ def read_planet(reader: XdbReader, version: int) -> dict[str, Any]:
         planet["fuel_colonists"] = reader.read_i32()
         planet["org_colonists"] = reader.read_i32()
         planet["equ_colonists"] = reader.read_i32()
+    if version >= 20:
+        planet["treasury"] = reader.read_i64()
     return planet
 
 
@@ -505,13 +508,17 @@ def build_deadend_sector_index(deadends: list[dict[str, Any]]) -> dict[int, dict
     return index
 
 
+MAX_SUPPORTED_XDB_VERSION = 20  # Keep in sync with Core.DatabaseConstants.DatabaseVersion.
+
+
 def load_xdb(path: Path) -> dict[str, Any]:
     reader = XdbReader(path.read_bytes())
     header = read_header(reader)
-    if header["version"] > 19:
+    if header["version"] > MAX_SUPPORTED_XDB_VERSION:
         raise ValueError(
-            f"XDB version {header['version']} is newer than this reader supports (19). "
-            "Update the TWXDB Assistant package before querying this database."
+            f"{path.name} uses XDB version {header['version']}. "
+            f"This TWXDB Assistant reader supports through version {MAX_SUPPORTED_XDB_VERSION}. "
+            "Update the TWXDB Assistant package, then restart its server and retry the query."
         )
     mtime = path.stat().st_mtime
     sector_record_count = reader.read_count()
@@ -707,6 +714,8 @@ def planet_query_row(db: dict[str, Any], planet: dict[str, Any]) -> dict[str, An
         "fuel_colonists": planet.get("fuel_colonists", -1),
         "org_colonists": planet.get("org_colonists", -1),
         "equ_colonists": planet.get("equ_colonists", -1),
+        "treasury": planet.get("treasury", -1),
+        "treasury_known": planet.get("treasury", -1) >= 0,
         "construction_known": planet.get("construction_known", False),
         "construction_type": planet.get("construction_type", ""),
         "construction_days": planet.get("construction_days", -1),
@@ -1111,13 +1120,15 @@ def cmd_planets(db: dict[str, Any], args: argparse.Namespace) -> None:
         rows = [row for row in rows if row["shielded"] is True]
     if args.unshielded:
         rows = [row for row in rows if row["shielded"] is False]
-    for product in ("fuel", "org", "equ", "fuel_colonists", "org_colonists", "equ_colonists", "fighters"):
+    for product in ("fuel", "org", "equ", "fuel_colonists", "org_colonists", "equ_colonists", "fighters", "treasury"):
         min_value = getattr(args, f"min_{product}")
         max_value = getattr(args, f"max_{product}")
         if min_value is not None:
             rows = [row for row in rows if comparable(row[product]) >= min_value]
         if max_value is not None:
             rows = [row for row in rows if comparable(row[product]) <= max_value]
+        if product == "treasury" and (min_value is not None or max_value is not None):
+            rows = [row for row in rows if row[product] >= 0]
     rows = apply_query_args(rows, args, apply_limit=not args.group_by)
     if args.group_by:
         groups = group_rows(rows, args.group_by)
@@ -1424,7 +1435,7 @@ def build_parser() -> argparse.ArgumentParser:
     planets_parser.add_argument("--max-level", type=int)
     planets_parser.add_argument("--shielded", action="store_true")
     planets_parser.add_argument("--unshielded", action="store_true")
-    for product in ("fuel", "org", "equ", "fuel_colonists", "org_colonists", "equ_colonists", "fighters"):
+    for product in ("fuel", "org", "equ", "fuel_colonists", "org_colonists", "equ_colonists", "fighters", "treasury"):
         option_product = product.replace("_", "-")
         planets_parser.add_argument(f"--min-{option_product}", dest=f"min_{product}", type=int)
         planets_parser.add_argument(f"--max-{option_product}", dest=f"max_{product}", type=int)

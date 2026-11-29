@@ -107,14 +107,18 @@ public partial class MainWindow
     // ── Connection menu state helpers ──────────────────────────────────────
 
     /// <summary>Derives a filesystem-safe game name for log/DB file naming.</summary>
-    private string DeriveGameName()
+    private string DeriveGameName() => DeriveGameName(null);
+
+    private string DeriveGameName(MtcTabPrototype? owner)
     {
-        string name = !string.IsNullOrWhiteSpace(_state.GameName)
-            ? _state.GameName
-            : (!string.IsNullOrEmpty(_currentProfilePath)
-                ? Path.GetFileNameWithoutExtension(_currentProfilePath)
-                : (!string.IsNullOrWhiteSpace(_state.Host)
-                    ? $"{_state.Host}_{_state.Port}"
+        var state = owner?.State ?? _state;
+        string? profilePath = owner is null ? _currentProfilePath : owner.CurrentProfilePath;
+        string name = !string.IsNullOrWhiteSpace(state.GameName)
+            ? state.GameName
+            : (!string.IsNullOrEmpty(profilePath)
+                ? Path.GetFileNameWithoutExtension(profilePath)
+                : (!string.IsNullOrWhiteSpace(state.Host)
+                    ? $"{state.Host}_{state.Port}"
                     : string.Empty));
         name = string.Concat(name.Split(Path.GetInvalidFileNameChars()));
         if (IsGeneratedPlaceholderGameName(name))
@@ -159,6 +163,7 @@ public partial class MainWindow
         if (!PrepareMtcTabVisualRefresh())
             return;
 
+        RefreshGameAgentSurface();
         _fileConnect.IsEnabled    = false;
         _fileDisconnect.IsEnabled = true;
         UpdateHaggleToggleState();
@@ -378,12 +383,6 @@ public partial class MainWindow
 
         if (_gameInstance == null)
             return;
-
-        if (_terminalLivePaused)
-        {
-            SetTerminalLivePaused(false);
-            return;
-        }
 
         _gameInstance.SetClientType(EmbeddedLocalClientIndex, Core.ClientType.Standard);
     }
@@ -853,7 +852,7 @@ public partial class MainWindow
             }
         }
 
-        bool saved = await new PreferencesDialog(_appPrefs, debugPrefs, GetCurrentJsonRpcConfig(), gameConfig, gameName, viewPreferences).ShowDialog<bool>(this);
+        bool saved = await new PreferencesDialog(_appPrefs, debugPrefs, gameConfig, gameName, viewPreferences).ShowDialog<bool>(this);
         if (!saved)
         {
             PostToCurrentMtcTabSession(FocusActiveTerminal, DispatcherPriority.Input);
@@ -863,13 +862,14 @@ public partial class MainWindow
         AppPaths.SetConfiguredProgramDir(_appPrefs.ProgramDirectory);
         UpdateMtcPerfInstrumentationState();
         _buffer.ScrollbackLines = AppPreferences.NormalizeScrollbackLines(_appPrefs.ScrollbackLines);
+        ApplyConserveMemoryPreference();
         await ClearScriptDirectoryFromAllGameConfigsAsync();
         RefreshRuntimeScriptDirectoryFromPreferences();
         await SaveCurrentDebugConfigAsync();
         if (owner is not null)
             CaptureMtcTabSession(owner);
         ApplyDebugLoggingPreferences();
-        ApplyJsonRpcPreferences();
+        ApplyJsonRpcPreferences(preferBoundTab: true);
         ApplyNetworkWatchdogPreferences();
         if (!_appPrefs.UpdateChecksEnabled)
             HideMtcUpdateBanner();

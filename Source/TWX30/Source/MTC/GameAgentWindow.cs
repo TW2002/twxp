@@ -14,7 +14,7 @@ using Avalonia.Media;
 
 namespace MTC;
 
-internal sealed class GameAgentWindow : Window
+internal sealed class GameAgentWindow : UserControl
 {
     private readonly Func<GameAgentContextSnapshot> _getContext;
     private readonly Func<string, bool, Task<MtcRpcActionResult>> _sendCommandAsync;
@@ -24,43 +24,72 @@ internal sealed class GameAgentWindow : Window
     private readonly TextBox _conversationBox;
     private readonly TextBox _inputBox;
     private readonly TextBox _contextBox;
-    private readonly ComboBox _integrationCombo;
-    private readonly ComboBox _modelCombo;
     private readonly TextBlock _statusText;
     private readonly Button _autoStepButton;
     private readonly Button _autoRunButton;
     private readonly Button _stopAutomationButton;
+    private readonly Button _close;
+    private readonly StackPanel _launchPreview;
+    private readonly TextBlock _launchText;
+    private readonly Func<string, GameAgentScriptInfo?> _describeScript;
+    private readonly Func<IReadOnlyList<GameAgentScriptInfo>> _readCatalog;
+    private readonly Func<string> _getLogDirectory;
+    private readonly Func<GameAgentContextSnapshot, string, CancellationToken, Task<string>> _queryDatabase;
+    private readonly Func<GameAgentContextSnapshot, string, CancellationToken, Task<string?>>? _tryQueryDatabase;
+    private readonly Func<CancellationToken, Task>? _warmupDatabase;
+    private readonly Func<string, string, string, string[], CancellationToken, Task<string>>? _countSavedRecords;
+    private readonly GameAgentConversation _conversation = new();
+    private readonly Func<GameAgentScriptApproval, Task<MtcRpcActionResult>> _runApprovedScript;
+    private readonly Func<object?> _getConnection;
+    private GameAgentScriptApproval? _pendingScript;
+    private CancellationTokenSource? _requestCts;
     private CancellationTokenSource? _automationCts;
+    internal const double ResizeGripHeight = 8;
 
     public GameAgentWindow(
         Func<GameAgentContextSnapshot> getContext,
         Func<string, bool, Task<MtcRpcActionResult>> sendCommandAsync,
         Func<string, Task<MtcRpcActionResult>> executeMombotCommandAsync,
-        AppPreferences preferences)
+        AppPreferences preferences,
+        string gameTitle,
+        Action dismiss,
+        Func<string, GameAgentScriptInfo?> describeScript,
+        Func<IReadOnlyList<GameAgentScriptInfo>> readCatalog,
+        Func<string> getLogDirectory,
+        Func<GameAgentContextSnapshot, string, CancellationToken, Task<string>> queryDatabase,
+        Func<GameAgentScriptApproval, Task<MtcRpcActionResult>> runApprovedScript,
+        Func<object?> getConnection,
+        Func<GameAgentContextSnapshot, string, CancellationToken, Task<string?>>? tryQueryDatabase = null,
+        Action<bool, double?>? resize = null,
+        Func<CancellationToken, Task>? warmupDatabase = null,
+        Func<string, string, string, string[], CancellationToken, Task<string>>? countSavedRecords = null)
     {
         _getContext = getContext;
         _sendCommandAsync = sendCommandAsync;
         _executeMombotCommandAsync = executeMombotCommandAsync;
         _preferences = preferences;
-
-        Title = "Game Agent";
-        Width = 1050;
-        Height = 720;
-        MinWidth = 780;
-        MinHeight = 640;
+        _describeScript = describeScript;
+        _readCatalog = readCatalog;
+        _getLogDirectory = getLogDirectory;
+        _queryDatabase = queryDatabase;
+        _tryQueryDatabase = tryQueryDatabase;
+        _warmupDatabase = warmupDatabase;
+        _countSavedRecords = countSavedRecords;
+        _runApprovedScript = runApprovedScript;
+        _getConnection = getConnection;
         Background = new SolidColorBrush(Color.FromRgb(0x07, 0x12, 0x17));
-        FontFamily = new FontFamily("Cascadia Code, Menlo, Consolas, Courier New, monospace");
 
-        _conversationBox = BuildReadOnlyBox("The game agent conversation will appear here.");
-        _contextBox = BuildReadOnlyBox("Live game context will appear here.");
-        _contextBox.MinWidth = 260;
+        _conversationBox = BuildReadOnlyBox("");
+        _contextBox = BuildReadOnlyBox("");
+        _contextBox.Height = 260;
 
         _inputBox = new TextBox
         {
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
-            MinHeight = 80,
-            Watermark = "Ask or command the agent. Try: tell me how to find a ship, go find an enemy ship, move to sector 1234.",
+            MinHeight = 42,
+            MaxHeight = 80,
+            Watermark = "Ask about this game...",
             Background = new SolidColorBrush(Color.FromRgb(0x03, 0x1d, 0x26)),
             Foreground = Brushes.Gainsboro,
             BorderBrush = new SolidColorBrush(Color.FromRgb(0x12, 0x5e, 0x70)),
@@ -68,44 +97,7 @@ internal sealed class GameAgentWindow : Window
         };
         _inputBox.AddHandler(KeyDownEvent, OnInputKeyDown, RoutingStrategies.Tunnel);
 
-        _integrationCombo = new ComboBox
-        {
-            ItemsSource = BuildIntegrationChoices(),
-            SelectedItem = FindIntegrationChoice(AppPreferences.NormalizeGameAgentProvider(_preferences.GameAgentProvider)),
-            Width = 160,
-            Background = new SolidColorBrush(Color.FromRgb(0x03, 0x1d, 0x26)),
-            Foreground = Brushes.Gainsboro,
-            BorderBrush = new SolidColorBrush(Color.FromRgb(0x12, 0x5e, 0x70)),
-            Padding = new Thickness(6),
-        };
-        _integrationCombo.SelectionChanged += (_, _) => UpdateIntegrationControls();
-
-        _modelCombo = new ComboBox
-        {
-            ItemsSource = new[] { ResolveInitialProviderModel(_preferences, GetSelectedProviderId()) },
-            SelectedIndex = 0,
-            Width = 220,
-            Background = new SolidColorBrush(Color.FromRgb(0x03, 0x1d, 0x26)),
-            Foreground = Brushes.Gainsboro,
-            BorderBrush = new SolidColorBrush(Color.FromRgb(0x12, 0x5e, 0x70)),
-            Padding = new Thickness(6),
-        };
-        _modelCombo.SelectionChanged += (_, _) => SavePreferences();
-
-        var refreshModelsButton = new Button
-        {
-            Content = "Models",
-            MinWidth = 76,
-            Height = 32,
-        };
-        refreshModelsButton.Click += async (_, _) => await RefreshLmStudioModelsAsync();
-
-        var askButton = new Button
-        {
-            Content = "Ask",
-            MinWidth = 100,
-            Height = 32,
-        };
+        var askButton = AssistantButton("Send", primary: true);
         askButton.Click += (_, _) => Submit();
 
         var refreshButton = new Button
@@ -150,14 +142,13 @@ internal sealed class GameAgentWindow : Window
         };
         _autoRunButton.Click += async (_, _) => await RunCopilotSuggestionAsync(10);
 
-        _stopAutomationButton = new Button
+        _stopAutomationButton = AssistantButton("Stop");
+        _stopAutomationButton.IsVisible = false;
+        _stopAutomationButton.Click += (_, _) =>
         {
-            Content = "Stop",
-            MinWidth = 90,
-            Height = 32,
-            IsEnabled = false,
+            _requestCts?.Cancel();
+            StopAutomation();
         };
-        _stopAutomationButton.Click += (_, _) => StopAutomation();
 
         var clearButton = new Button
         {
@@ -165,111 +156,195 @@ internal sealed class GameAgentWindow : Window
             MinWidth = 100,
             Height = 32,
         };
-        clearButton.Click += (_, _) => _conversationBox.Text = BuildWelcomeMessage();
+        clearButton.Click += (_, _) =>
+        {
+            _conversation.Clear();
+            _conversationBox.Text = BuildWelcomeMessage();
+        };
 
         _statusText = new TextBlock
         {
-            Text = "Type an advice question or an action request. Action requests execute in the game stream.",
+            IsVisible = false,
             Foreground = new SolidColorBrush(Color.FromRgb(0x8a, 0xb8, 0xc0)),
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
         };
-
-        var buttons = new WrapPanel
+        _statusText.PropertyChanged += (_, e) =>
         {
-            HorizontalAlignment = HorizontalAlignment.Right,
+            if (e.Property == TextBlock.TextProperty)
+                _statusText.IsVisible = !string.IsNullOrWhiteSpace(_statusText.Text);
+        };
+
+        var tools = new WrapPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
             Children =
             {
                 WithControlMargin(refreshButton),
                 WithControlMargin(snapshotButton),
                 WithControlMargin(sampleButton),
                 WithControlMargin(clearButton),
-                WithControlMargin(askButton),
             },
         };
 
-        var automationButtons = new WrapPanel
+        _close = AssistantButton("\u00d7");
+        _close.Click += (_, _) => dismiss();
+        ToolTip.SetTip(_close, "Close MTC Assistant");
+        var modelButton = AssistantButton("\u2699");
+        ToolTip.SetTip(modelButton, "Model and live context");
+        Avalonia.Automation.AutomationProperties.SetName(modelButton, "Model and live context");
+        var helpButton = AssistantButton("?");
+        ToolTip.SetTip(helpButton, "About MTC Assistant");
+        Avalonia.Automation.AutomationProperties.SetName(helpButton, "About MTC Assistant");
+        helpButton.Click += async (_, _) =>
         {
-            HorizontalAlignment = HorizontalAlignment.Right,
+            if (TopLevel.GetTopLevel(this) is MainWindow owner)
+            {
+                await owner.ShowMessageAsync("About MTC Assistant",
+                    "MTC Assistant uses built-in AI to answer basic questions about the saved TWX database, including sectors, ports, fighters, and planets.\n\n" +
+                    "For more complex questions or to plan actions, connect your own language model or an external provider in Assistant settings.");
+            }
+        };
+        var header = new DockPanel { LastChildFill = true };
+        header.Children.Add(_close.WithDock(Dock.Right));
+        header.Children.Add(modelButton.WithDock(Dock.Right));
+        header.Children.Add(helpButton.WithDock(Dock.Right));
+        header.Children.Add(new StackPanel
+        {
             Children =
             {
-                WithControlMargin(_stopAutomationButton),
+                new TextBlock { Text = "MTC Assistant", FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = Brushes.White },
+                new TextBlock { Text = gameTitle, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = _statusText.Foreground },
             },
-        };
-
-        var modelRow = new WrapPanel
+        });
+        _launchText = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.Gainsboro };
+        var approve = AssistantButton("Run script", primary: true);
+        approve.Click += async (_, _) => await RunApprovedScriptAsync();
+        var cancel = AssistantButton("Cancel");
+        cancel.Click += (_, _) => ClearPreview();
+        _launchPreview = new StackPanel
         {
-            Children =
-            {
-                WithControlMargin(new TextBlock
-                {
-                    Text = "Provider",
-                    Foreground = new SolidColorBrush(Color.FromRgb(0x8a, 0xb8, 0xc0)),
-                    VerticalAlignment = VerticalAlignment.Center,
-                }),
-                WithControlMargin(_integrationCombo),
-                WithControlMargin(refreshModelsButton),
-                WithControlMargin(_modelCombo),
-            },
+            IsVisible = false, Spacing = 4,
+            Children = { _launchText, new WrapPanel { Children = { WithControlMargin(approve), WithControlMargin(cancel) } } },
         };
-
-        var controlPanel = new StackPanel
+        modelButton.Click += async (_, _) =>
         {
-            Spacing = 8,
-            Children =
-            {
-                modelRow,
-                _inputBox,
-                _statusText,
-                automationButtons,
-                buttons,
-            },
-        };
-
-        var leftPane = new Grid
-        {
-            RowDefinitions = new RowDefinitions("*,Auto"),
-            RowSpacing = 10,
-        };
-        leftPane.Children.Add(WrapPanel("Conversation", _conversationBox).WithRow(0));
-        leftPane.Children.Add(controlPanel.WithRow(1));
-
-        var mainGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,320"),
-            Margin = new Thickness(14),
-            ColumnSpacing = 12,
-        };
-
-        mainGrid.Children.Add(leftPane.WithColumn(0));
-        mainGrid.Children.Add(WrapPanel("Live Context", _contextBox).WithColumn(1));
-
-        Content = mainGrid;
-        _conversationBox.Text = BuildWelcomeMessage();
-        UpdateIntegrationControls();
-
-        Opened += (_, _) =>
-        {
+            if (tools.Parent != null || TopLevel.GetTopLevel(this) is not Window owner) return;
             SafeRefreshContext("Could not load the live game context");
-            try
+            var gameDetails = new StackPanel { Spacing = 8, Children = { tools, _contextBox } };
+            var dialog = new GameAgentConfigWindow(_preferences, gameDetails)
             {
-                _inputBox.Focus();
-            }
-            catch
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            };
+            dialog.KeyDown += (_, e) =>
             {
-                // Focus is best-effort during startup; the window should still open.
-            }
-
-            _ = RefreshLmStudioModelsAsync();
+                if (e.Key == Key.Escape) dialog.Close(false);
+            };
+            try { await dialog.ShowDialog<bool>(owner); }
+            finally { gameDetails.Children.Clear(); }
         };
-        Closed += (_, _) => StopAutomation();
+        var composer = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 5 };
+        composer.Children.Add(_inputBox);
+        composer.Children.Add(_stopAutomationButton.WithColumn(1));
+        composer.Children.Add(askButton.WithColumn(2));
+        var mainGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Margin = new Thickness(8), RowSpacing = 6 };
+        mainGrid.Children.Add(header);
+        mainGrid.Children.Add(_conversationBox.WithRow(1));
+        mainGrid.Children.Add(new StackPanel
+        {
+            Spacing = 5,
+            Children = { _statusText, _launchPreview, composer },
+        }.WithRow(2));
+
+        if (resize == null)
+            Content = mainGrid;
+        else
+        {
+            var surface = new DockPanel();
+            surface.Children.Add(BuildResizeGrip(height => resize(!_close.IsVisible, height)).WithDock(Dock.Top));
+            surface.Children.Add(mainGrid);
+            Content = surface;
+        }
+        _conversationBox.Text = "";
+        AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key == Key.Escape && _close.IsVisible)
+            {
+                e.Handled = true;
+                dismiss();
+            }
+        }, RoutingStrategies.Tunnel);
+    }
+
+    private Border BuildResizeGrip(Action<double> resize)
+    {
+        var grip = new Border
+        {
+            Height = ResizeGripHeight, Background = Brushes.Transparent, Focusable = true,
+            Cursor = new Cursor(StandardCursorType.SizeNorthSouth),
+            Child = new Border
+            {
+                Width = 36, Height = 2, CornerRadius = new CornerRadius(1),
+                Background = new SolidColorBrush(Color.FromRgb(0x24, 0x4b, 0x58)),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        ToolTip.SetTip(grip, "Resize MTC Assistant vertically");
+        Avalonia.Automation.AutomationProperties.SetName(grip, "Resize MTC Assistant vertically");
+        IPointer? pointer = null;
+        TopLevel? root = null;
+        double startY = 0, startHeight = 0;
+        grip.PointerPressed += (_, e) =>
+        {
+            if (pointer != null || !e.GetCurrentPoint(grip).Properties.IsLeftButtonPressed ||
+                TopLevel.GetTopLevel(grip) is not { } topLevel) return;
+            root = topLevel;
+            pointer = e.Pointer;
+            startY = e.GetPosition(root).Y;
+            startHeight = Bounds.Height;
+            pointer.Capture(grip);
+            e.Handled = true;
+        };
+        grip.PointerMoved += (_, e) =>
+        {
+            if (e.Pointer != pointer || root == null) return;
+            resize(startHeight + startY - e.GetPosition(root).Y);
+            e.Handled = true;
+        };
+        grip.PointerReleased += (_, e) =>
+        {
+            if (e.Pointer != pointer) return;
+            e.Pointer.Capture(null);
+            e.Handled = true;
+        };
+        grip.PointerCaptureLost += (_, _) => { pointer = null; root = null; };
+        grip.KeyDown += (_, e) =>
+        {
+            if (e.Key is not (Key.Up or Key.Down)) return;
+            resize(Bounds.Height + (e.Key == Key.Up ? 16 : -16));
+            e.Handled = true;
+        };
+        return grip;
+    }
+
+    internal void SetDocked(bool docked)
+    {
+        _close.IsVisible = !docked;
+    }
+
+    internal void FocusAssistant() => _inputBox.Focus();
+
+    internal void Suspend()
+    {
+        ClearPreview();
+        _requestCts?.Cancel();
+        StopAutomation();
     }
 
     public void RefreshContext()
     {
         GameAgentContextSnapshot context = _getContext();
         _contextBox.Text = BuildContextText(context);
-        _statusText.Text = $"Watching {context.GameName}; {context.RecentEvents.Count} recent event(s) loaded.";
     }
 
     private bool SafeRefreshContext(string failurePrefix)
@@ -300,16 +375,18 @@ internal sealed class GameAgentWindow : Window
     private async void Submit()
     {
         string prompt = _inputBox.Text?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(prompt))
+        if (string.IsNullOrWhiteSpace(prompt) || _requestCts != null || _automationCts != null)
             return;
 
         _inputBox.Text = string.Empty;
+        _statusText.Text = string.Empty;
+        ClearPreview();
         GameAgentContextSnapshot context;
         try
         {
+            _preferences.ReloadGameAgentPreferences();
             context = _getContext();
             _contextBox.Text = BuildContextText(context);
-            _statusText.Text = $"Watching {context.GameName}; {context.RecentEvents.Count} recent event(s) loaded.";
         }
         catch (Exception ex)
         {
@@ -317,37 +394,242 @@ internal sealed class GameAgentWindow : Window
             return;
         }
 
+        string conversationContext = _conversation.Describe();
         AppendConversation("You", prompt);
         if (TryHandleTeachCommand(prompt, context))
             return;
-        if (TryParseActionRequest(prompt, out GameAgentActionRequest? actionRequest))
-        {
-            await RunActionRequestAsync(actionRequest!);
-            return;
-        }
-
+        _requestCts = new CancellationTokenSource();
+        CancellationToken token = _requestCts.Token;
+        _stopAutomationButton.IsVisible = true;
+        var connection = _getConnection();
+        bool fullAutomation = _preferences.GameAgentFullAutomation;
         try
         {
+            GameAgentRequest request = GameAgentWorkspace.Route(prompt);
+            if (_warmupDatabase != null && request.Kind is not (GameAgentRequestKind.Ask or GameAgentRequestKind.Database))
+            {
+                await _warmupDatabase(token);
+                token.ThrowIfCancellationRequested();
+            }
+            switch (request.Kind)
+            {
+                case GameAgentRequestKind.ShipStatus:
+                    AppendConversation("Assistant", FormatShipStatus(request.Text, context));
+                    return;
+                case GameAgentRequestKind.Database:
+                    _statusText.Text = $"Querying {context.GameName} via TWXDB...";
+                    string result = await _queryDatabase(context, request.Text, token);
+                    token.ThrowIfCancellationRequested();
+                    AppendConversation("Assistant", result);
+                    return;
+                case GameAgentRequestKind.GameLog:
+                case GameAgentRequestKind.DebugLog:
+                    string directory = _getLogDirectory();
+                    string log = await Task.Run(() => GameAgentWorkspace.ReadLog(directory, context.GameName,
+                        request.Kind == GameAgentRequestKind.DebugLog, request.Text), token);
+                    token.ThrowIfCancellationRequested();
+                    AppendConversation("Log", log);
+                    return;
+                case GameAgentRequestKind.Script:
+                    string[] words = request.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    string scriptName = words.FirstOrDefault() ?? "";
+                    var script = GameAgentWorkspace.IsCommandName(scriptName) ? _describeScript(scriptName) : null;
+                    if (script != null && words.Length == 2 && words[1].Equals("source", StringComparison.OrdinalIgnoreCase))
+                    {
+                        AppendConversation("Mombot", GameAgentWorkspace.ReadSourceExcerpt(script));
+                        return;
+                    }
+                    AppendConversation("Mombot", script == null ? "Name an installed command, for example /script colo."
+                        : $"{script.Command}\n{script.Source}\n{(script.Help.Length == 0 ? "Installed help/source is unavailable." : script.Help)}");
+                    return;
+                case GameAgentRequestKind.Run:
+                    PreviewScript(request.Text, context, connection);
+                    await RunIfAutomatedAsync(fullAutomation, token);
+                    return;
+                case GameAgentRequestKind.Catalog:
+                    var installed = await Task.Run(_readCatalog, token);
+                    token.ThrowIfCancellationRequested();
+                    AppendConversation("Mombot", installed.Count == 0 ? "No Mombot commands found."
+                        : $"{installed.Count} installed script commands:\n" +
+                          string.Join(", ", installed.Select(item => item.Command).Order()));
+                    return;
+            }
+
+            if (request.Kind == GameAgentRequestKind.History)
+            {
+                string directory = _getLogDirectory();
+                string? sales = await Task.Run(() => GameAgentSales.TryAnswer(prompt, directory, context.GameName,
+                    DateOnly.FromDateTime(DateTime.Now), token), token);
+                token.ThrowIfCancellationRequested();
+                if (sales != null)
+                {
+                    AppendConversation("Assistant", sales);
+                    return;
+                }
+            }
+
+            if (request.Kind == GameAgentRequestKind.Ask && _tryQueryDatabase != null &&
+                await _tryQueryDatabase(context, prompt, token) is { } databaseReply)
+            {
+                token.ThrowIfCancellationRequested();
+                AppendConversation("Assistant", databaseReply);
+                return;
+            }
+
+            IReadOnlyList<GameAgentScriptInfo> candidates = request.Kind == GameAgentRequestKind.Plan
+                ? GameAgentWorkspace.FindScripts(await Task.Run(_readCatalog, token), prompt)
+                : [];
+            token.ThrowIfCancellationRequested();
+            if (candidates.Count > 0 && GetSelectedProviderId() == "local")
+            {
+                var best = candidates[0];
+                AppendConversation("Mombot", $"Relevant command: {best.Command}\n{best.Help}");
+                return;
+            }
             IGameAgentModel model = BuildActiveModel();
-            _statusText.Text = $"Asking {GameAgentProviders.Find(GetSelectedProviderId()).Label}...";
+            string? gameLogDirectory = request.Kind is GameAgentRequestKind.Ask or GameAgentRequestKind.History or GameAgentRequestKind.FollowUp
+                ? _getLogDirectory() : null;
+            _statusText.Text = $"{GameAgentProviders.Find(GetSelectedProviderId()).Label}...";
             GameAgentModelReply reply = await model.AskAsync(new GameAgentModelRequest
             {
                 Prompt = prompt,
                 Context = context,
+                ConversationContext = conversationContext,
+                SearchInstalledHelp = gameLogDirectory == null ? null : (query, cancellation) =>
+                    Task.Run(() => SearchInstalledHelp(query), cancellation),
                 MaxContextCharacters = _preferences.GameAgentContextLimitCharacters,
-            }, CancellationToken.None);
-            AppendConversation("Agent", reply.Content);
-            _statusText.Text = reply.UsedExternalModel ? reply.Status : "Local observer model. Action requests execute from chat.";
+                ScriptReference = GameAgentPlanning.BuildReference(candidates),
+                QueryGameLog = gameLogDirectory == null ? null : (query, cancellation) =>
+                    Task.Run(() => GameAgentWorkspace.QueryGameLogs(gameLogDirectory, context.GameName, query,
+                        cancellation, _conversation.SaveValues), cancellation),
+                CountSavedRecords = gameLogDirectory == null || _countSavedRecords == null ? null :
+                    (entity, field, id, cancellation) => _conversation.FindValues(id) is { } values
+                        ? _countSavedRecords(context.GameName, entity, field, values, cancellation)
+                        : Task.FromResult("That reusable result is unavailable in this conversation. Re-run the source query before counting."),
+            }, token);
+            token.ThrowIfCancellationRequested();
+            if (candidates.Count == 0 || !reply.UsedExternalModel)
+            {
+                AppendConversation("Assistant", reply.Content);
+                return;
+            }
+
+            var plan = GameAgentPlanning.ReadDraft(reply.Content, prompt, candidates);
+            if (plan == null)
+            {
+                AppendConversation("Mombot", "Which action and targets should I plan? Matching installed help: " +
+                    string.Join(", ", candidates.Select(candidate => candidate.Command)) + ".");
+                return;
+            }
+
+            plan = GameAgentPlanning.GroundDraft(plan, prompt);
+            AppendConversation("Mombot plan", plan.Describe());
+            if (plan.Question != null || plan.CommandLine is not { } command) return;
+            if (plan.Command == "colo" && plan.Targets.Length > 0)
+            {
+                AppendConversation("Mombot", "Apply the shown mode and limit separately after verifying and landing on each listed planet.");
+                return;
+            }
+            int? sectorTarget = GameAgentPlanning.ReviewableSector(plan, prompt);
+            if (sectorTarget == null && (plan.Targets.Length > 0 ||
+                plan.Command is "twarp" or "pwarp" or "mow" || (!fullAutomation && plan.Command != "colo")))
+            {
+                AppendConversation("Mombot", "Review the targets, starting prompt and limits before running this draft.");
+                return;
+            }
+
+            var resolved = candidates.Single(candidate => candidate.Command == plan.Command);
+            PreviewScript(command, context, connection, resolved.Source, sectorTarget ?? 0);
+            await RunIfAutomatedAsync(fullAutomation, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            AppendConversation("Assistant", ex.Message);
+        }
+        finally
+        {
+            _requestCts.Dispose();
+            _requestCts = null;
+            _statusText.Text = "";
+            _stopAutomationButton.IsVisible = false;
+        }
+    }
+
+    private void PreviewScript(string command, GameAgentContextSnapshot context, object? connection,
+        string? expectedSource = null, int sectorTarget = 0)
+    {
+        if (!GameAgentWorkspace.TrySplitCommand(command, out string name, out string args))
+        {
+            AppendConversation("Assistant", "Enter one installed Mombot command on a single line.");
+            return;
+        }
+        GameAgentScriptInfo? script = _describeScript(name);
+        if (script == null)
+        {
+            AppendConversation("Assistant", $"'{name}' is not a resolved Mombot script for this tab.");
+            return;
+        }
+        if (expectedSource != null && script.Source != expectedSource)
+        {
+            AppendConversation("Mombot", "The installed script changed while planning. Request the command again.");
+            return;
+        }
+        var pending = new GameAgentScriptApproval($"{script.Command} {args}".TrimEnd(), script.Source, context, connection, sectorTarget);
+        if (GameAgentWorkspace.ValidateExecution(pending, context) is { } error)
+        {
+            AppendConversation("Mombot", error);
+            return;
+        }
+        _pendingScript = pending;
+        _launchText.Text = $"{context.GameName} | sector {context.CurrentSector}\n{_pendingScript.Command}";
+        ToolTip.SetTip(_launchText, script.Source);
+        _launchPreview.IsVisible = true;
+    }
+
+    private void ClearPreview()
+    {
+        _pendingScript = null;
+        _launchPreview.IsVisible = false;
+    }
+
+    private string SearchInstalledHelp(string query)
+    {
+        if (GameAgentWorkspace.IsCommandName(query) && _describeScript(query) is { } exact)
+            return $"{exact.Command}\n{GameAgentProviders.Trim(exact.Help, 3000)}";
+        var matches = GameAgentWorkspace.FindScripts(_readCatalog(), query).Take(5);
+        string help = string.Join("\n\n", matches.Select(script =>
+            $"{script.Command}\n{GameAgentProviders.Trim(script.Help, 1800)}"));
+        return help.Length == 0 ? "No matching installed Mombot help." : help;
+    }
+
+    private async Task RunIfAutomatedAsync(bool enabledAtSubmission, CancellationToken token)
+    {
+        if (!enabledAtSubmission || _pendingScript == null) return;
+        token.ThrowIfCancellationRequested();
+        _preferences.ReloadGameAgentPreferences();
+        if (!_preferences.GameAgentFullAutomation) return;
+        AppendConversation("Mombot", $"Full automation is submitting {_pendingScript.Command}.");
+        await RunApprovedScriptAsync();
+    }
+
+    private async Task RunApprovedScriptAsync()
+    {
+        if (_pendingScript is not { } pending) return;
+        ClearPreview();
+        try
+        {
+            var result = await _runApprovedScript(pending);
+            AppendConversation("Mombot", result.Message);
         }
         catch (Exception ex)
         {
-            AppendConversation("Agent", $"{GameAgentProviders.Find(GetSelectedProviderId()).Label} request failed: {ex.Message}");
+            AppendConversation("Mombot", ex.Message);
         }
     }
 
     private IGameAgentModel BuildActiveModel()
     {
-        SavePreferences();
         string provider = GetSelectedProviderId();
         if (provider == "local")
             return _localModel;
@@ -355,153 +637,21 @@ internal sealed class GameAgentWindow : Window
         return GameAgentProviders.BuildModel(BuildProviderConfig(provider), _localModel);
     }
 
-    private async Task RefreshLmStudioModelsAsync()
-    {
-        string provider = GetSelectedProviderId();
-        if (provider == "local")
-            return;
-
-        string selected = _modelCombo.SelectedItem?.ToString() ?? string.Empty;
-        try
-        {
-            _statusText.Text = $"Loading {GameAgentProviders.Find(provider).Label} models...";
-            IReadOnlyList<string> models = await GameAgentProviders.GetAvailableModelsAsync(
-                BuildProviderConfig(provider),
-                CancellationToken.None);
-            if (models.Count == 0)
-            {
-                _statusText.Text = $"{GameAgentProviders.Find(provider).Label} returned no models.";
-                return;
-            }
-
-            _modelCombo.ItemsSource = models;
-            _modelCombo.SelectedItem = models.Contains(selected, StringComparer.OrdinalIgnoreCase)
-                ? models.First(model => string.Equals(model, selected, StringComparison.OrdinalIgnoreCase))
-                : models[0];
-            SavePreferences();
-            _statusText.Text = $"Loaded {models.Count} {GameAgentProviders.Find(provider).Label} model(s).";
-        }
-        catch (Exception ex)
-        {
-            _statusText.Text = $"{GameAgentProviders.Find(provider).Label} model list unavailable: {ex.Message}";
-        }
-    }
-
-    private string GetSelectedProviderId()
-        => _integrationCombo.SelectedItem is IntegrationChoice choice
-            ? AppPreferences.NormalizeGameAgentProvider(choice.Id)
-            : "lmstudio";
-
-    private void UpdateIntegrationControls()
-    {
-        string provider = GetSelectedProviderId();
-        _modelCombo.IsEnabled = provider != "local";
-        string saved = ResolveInitialProviderModel(_preferences, provider);
-        _modelCombo.ItemsSource = string.IsNullOrWhiteSpace(saved) ? [] : new[] { saved };
-        _modelCombo.SelectedIndex = string.IsNullOrWhiteSpace(saved) ? -1 : 0;
-        SavePreferences();
-        _statusText.Text = $"{GameAgentProviders.Find(provider).Label} selected. Action requests will execute in the game stream.";
-        if (provider != "local")
-            _ = RefreshLmStudioModelsAsync();
-    }
-
-    private void SavePreferences()
-    {
-        try
-        {
-            string provider = GetSelectedProviderId();
-            _preferences.GameAgentProvider = provider;
-
-            string model = _modelCombo.SelectedItem?.ToString()?.Trim() ?? string.Empty;
-            if (!string.IsNullOrWhiteSpace(model))
-                _preferences.GameAgentProviderModels[provider] = model;
-
-            _preferences.Save();
-        }
-        catch
-        {
-            // Best-effort preference persistence.
-        }
-    }
+    private string GetSelectedProviderId() => AppPreferences.NormalizeGameAgentProvider(_preferences.GameAgentProvider);
 
     private GameAgentProviderConfig BuildProviderConfig(string provider)
-    {
-        provider = AppPreferences.NormalizeGameAgentProvider(provider);
-        return new GameAgentProviderConfig
+        => new()
         {
             Provider = provider,
-            Model = _modelCombo.SelectedItem?.ToString() ?? ResolveInitialProviderModel(_preferences, provider),
+            Model = _preferences.ResolveGameAgentModel(provider),
             Port = provider switch
             {
                 "ollama" => _preferences.GameAgentOllamaPort,
                 "lmstudio" => _preferences.GameAgentLmStudioPort,
                 _ => 0,
             },
-            ApiKey = provider switch
-            {
-                "openai" => _preferences.GameAgentOpenAiApiKey,
-                "anthropic" => _preferences.GameAgentAnthropicApiKey,
-                _ => string.Empty,
-            },
+            ApiKey = _preferences.GetGameAgentApiKey(provider),
         };
-    }
-
-    private static string ResolveInitialProviderModel(AppPreferences preferences, string provider)
-    {
-        string normalizedProvider = AppPreferences.NormalizeGameAgentProvider(provider);
-        if (preferences.GameAgentProviderModels.TryGetValue(normalizedProvider, out string? saved) &&
-            !string.IsNullOrWhiteSpace(saved))
-        {
-            return saved.Trim();
-        }
-
-        string? env = provider == "lmstudio"
-            ? Environment.GetEnvironmentVariable("MTC_GAME_AGENT_LMSTUDIO_MODEL")
-            : null;
-        if (!string.IsNullOrWhiteSpace(env))
-            return env;
-
-        return provider switch
-        {
-            "ollama" => "llama3.1",
-            "openai" => "gpt-4o-mini",
-            "anthropic" => "claude-sonnet-4-5",
-            "local" => "local-observer",
-            _ => "local-model",
-        };
-    }
-
-    private static IntegrationChoice FindIntegrationChoice(string provider)
-        => BuildIntegrationChoices()
-            .FirstOrDefault(choice => string.Equals(choice.Id, provider, StringComparison.OrdinalIgnoreCase))
-           ?? new IntegrationChoice("lmstudio", "LM Studio");
-
-    private static IReadOnlyList<IntegrationChoice> BuildIntegrationChoices()
-        => GameAgentProviders.Choices
-            .Select(choice => new IntegrationChoice(choice.Id, choice.Label))
-            .ToArray();
-
-    private sealed class IntegrationChoice
-    {
-        public IntegrationChoice(string id, string label)
-        {
-            Id = id;
-            Label = label;
-        }
-
-        public string Id { get; }
-        public string Label { get; }
-
-        public override string ToString()
-            => Label;
-
-        public override bool Equals(object? obj)
-            => obj is IntegrationChoice other &&
-               string.Equals(Id, other.Id, StringComparison.OrdinalIgnoreCase);
-
-        public override int GetHashCode()
-            => StringComparer.OrdinalIgnoreCase.GetHashCode(Id);
-    }
 
     private enum GameAgentActionRequestKind
     {
@@ -747,7 +897,7 @@ internal sealed class GameAgentWindow : Window
     {
         _autoStepButton.IsEnabled = !running;
         _autoRunButton.IsEnabled = !running;
-        _stopAutomationButton.IsEnabled = running;
+        _stopAutomationButton.IsVisible = running;
     }
 
     private bool TryHandleTeachCommand(string prompt, GameAgentContextSnapshot context)
@@ -1242,6 +1392,16 @@ internal sealed class GameAgentWindow : Window
             Padding = new Thickness(8),
         };
 
+    private static Button AssistantButton(string label, bool primary = false)
+        => new()
+        {
+            Content = label, Height = 30, Padding = new Thickness(8, 3),
+            VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(Color.FromRgb(0x0d, 0x2c, 0x35)),
+            BorderBrush = primary ? Brushes.Teal : new SolidColorBrush(Color.FromRgb(0x24, 0x4b, 0x58)),
+            Foreground = Brushes.Gainsboro, BorderThickness = new Thickness(1),
+        };
+
     private static T WithControlMargin<T>(T control) where T : Control
     {
         control.Margin = new Thickness(0, 0, 8, 6);
@@ -1273,11 +1433,12 @@ internal sealed class GameAgentWindow : Window
             }
         };
 
-    private static string BuildWelcomeMessage()
-        => "Agent:\nAsk for advice when you want recommendations. Give me an action request when you want me to act, for example `move to sector 1234`, `holo scan`, `go find an enemy ship`, or `send /`. Action requests execute in the game stream and can change game state. Press Stop to interrupt. Type `teach <command> <note>` when I get stuck or choose the wrong next input.\n\n";
+    private static string BuildWelcomeMessage() => "";
 
     private void AppendConversation(string speaker, string message)
     {
+        if (speaker is "You" or "Assistant" or "Log" or "Mombot")
+            _conversation.AddTurn(speaker, message);
         string existing = _conversationBox.Text ?? string.Empty;
         _conversationBox.Text = existing + $"{speaker}:\n{message.Trim()}\n\n";
         _conversationBox.CaretIndex = _conversationBox.Text.Length;
@@ -1329,7 +1490,7 @@ internal sealed class GameAgentWindow : Window
             return BuildToolReply(context);
         }
 
-        return "I can currently answer from structured MTC state and recent observed game lines. The next build step is to connect this context to a model/tool loop, then add approval-gated actions like sending commands or starting scripts.";
+        return "No matching answer from the local observer. Select a language model for general questions and Mombot task planning.";
     }
 
     private static string BuildCopilotReply(GameAgentContextSnapshot context)
@@ -1362,6 +1523,25 @@ internal sealed class GameAgentWindow : Window
            $"Sector: {Display(context.CurrentSector)}   Prompt: {Display(context.CurrentPrompt)}\n" +
            $"Credits: {context.Credits:N0}   Fighters: {context.Fighters:N0}   Shields: {context.Shields:N0}\n" +
            $"Holds: {context.HoldsEmpty:N0} empty / {context.HoldsTotal:N0} total";
+
+    private static string FormatShipStatus(string field, GameAgentContextSnapshot context)
+    {
+        if (!context.Connected)
+            return "Connect to this game to check your ship's current status.";
+        if (context.CurrentSector <= 0)
+            return "I’m waiting for the game to report your ship's current status.";
+        return field switch
+        {
+            "sector" => $"You are in sector {context.CurrentSector}.",
+            "prompt" => string.IsNullOrEmpty(context.CurrentPrompt) ? "The game prompt has not been detected yet."
+                : $"You are at the {context.CurrentPrompt} prompt.",
+            "credits" => $"You have {context.Credits:N0} credits.",
+            "fighters" => $"Your ship has {context.Fighters:N0} fighters.",
+            "shields" => $"Your ship has {context.Shields:N0} shields.",
+            "holds" => $"You have {context.HoldsEmpty:N0} empty cargo holds out of {context.HoldsTotal:N0}.",
+            _ => BuildStatusReply(context),
+        };
+    }
 
     private static string BuildRecentEventsReply(GameAgentContextSnapshot context)
     {

@@ -552,9 +552,9 @@ public partial class MainWindow
         return button;
     }
 
-    private (ScrollViewer Viewer, TextBlock TextBlock) BuildCommLogView(bool deckSkin)
+    private (ScrollViewer Viewer, SelectableTextBlock TextBlock) BuildCommLogView(bool deckSkin)
     {
-        var textBlock = new TextBlock
+        var textBlock = new SelectableTextBlock
         {
             TextWrapping = TextWrapping.NoWrap,
             Foreground = HudText,
@@ -562,6 +562,7 @@ public partial class MainWindow
             FontSize = deckSkin ? 12 : 13,
             Margin = new Thickness(deckSkin ? 8 : 8, 0, deckSkin ? 8 : 8, deckSkin ? 6 : 4),
         };
+        CommLogClipboard.Attach(textBlock);
 
         var viewer = new ScrollViewer
         {
@@ -592,6 +593,21 @@ public partial class MainWindow
 
         ApplyCommWindowVisibility();
         RefreshCommWindowUi();
+        if (opening)
+        {
+            if (_commandDeckRoot != null && tab != null && _commandDeckConsoles.TryGetValue(tab.Id, out var console))
+                console.FocusCommComposer();
+            else if (_useCommandDeckSkin)
+            {
+                if (_commSelectedChannel == Core.CommMessageChannel.Event) _deckCommEventsTextBlock?.Focus();
+                else _deckCommComposeTextBox?.Focus();
+            }
+            else
+            {
+                if (_commSelectedChannel == Core.CommMessageChannel.Event) _commEventsTextBlock?.Focus();
+                else _commComposeTextBox?.Focus();
+            }
+        }
     }
 
     private async Task ToggleShowHaggleDetailsAsync()
@@ -721,6 +737,8 @@ public partial class MainWindow
             _deckCommPanelBorder.IsVisible = _commWindowVisible;
         if (_deckCommGridSplitter != null)
             _deckCommGridSplitter.IsVisible = _commWindowVisible;
+        if (ActiveMtcTab is { } tab && _commandDeckConsoles.TryGetValue(tab.Id, out var console))
+            console.SetCommVisible(_commWindowVisible);
 
         SyncSelectedCommTab();
         RefreshCommComposerState();
@@ -912,12 +930,7 @@ public partial class MainWindow
         if (string.IsNullOrEmpty(payload))
             return;
 
-        _commEntries.Add(new CommEntry(_commSelectedChannel, string.Empty, message, IsLocal: true, DateTime.Now));
-        if (_commEntries.Count > MaxCommEntries)
-            _commEntries.RemoveAt(0);
-        RefreshCommWindowText();
-
-        await SendCommPayloadAsync(payload);
+        await RecordAndSendCommMessageAsync(_commSelectedChannel, message, payload);
 
         composeBox.Text = string.Empty;
         if (composeBox != _commComposeTextBox && _commComposeTextBox != null)
@@ -940,6 +953,46 @@ public partial class MainWindow
         _commPrivateTarget = target;
         RefreshCommComposerState();
         return $"={target}\r{message}\r\r";
+    }
+
+    private async Task<bool> SendCommandDeckCommMessageAsync(MtcTabPrototype tab,
+        Core.CommMessageChannel channel, string target, string message)
+    {
+        return await ExecuteInOptionalMtcTabSessionAsync(tab, async () =>
+        {
+            if (channel == Core.CommMessageChannel.Event || string.IsNullOrWhiteSpace(message))
+                return false;
+
+            message = message.Trim();
+            string payload;
+            if (channel == Core.CommMessageChannel.Private)
+            {
+                target = target.Trim();
+                if (target.Length == 0)
+                    return false;
+                _commPrivateTarget = target;
+                tab.CommPrivateTarget = target;
+                payload = $"={target}\r{message}\r\r";
+            }
+            else
+                payload = channel == Core.CommMessageChannel.Subspace ? $"'{message}\r" : $"`{message}\r";
+
+            await RecordAndSendCommMessageAsync(channel, message, payload);
+            return true;
+        });
+    }
+
+    private async Task RecordAndSendCommMessageAsync(Core.CommMessageChannel channel, string message, string payload)
+    {
+        var tab = ResolveCurrentMtcTabContext();
+        RecordSchedulerGameInput(tab);
+        _commEntries.Add(new CommEntry(channel, string.Empty, message, IsLocal: true, DateTime.Now));
+        if (_commEntries.Count > MaxCommEntries)
+            _commEntries.RemoveAt(0);
+        RefreshCommWindowText(channel);
+        if (tab != null && _commandDeckConsoles.TryGetValue(tab.Id, out var console))
+            console.RefreshComm(channel);
+        await SendCommPayloadAsync(payload);
     }
 
     private async Task SendCommPayloadAsync(string payload)
@@ -969,11 +1022,16 @@ public partial class MainWindow
             if (_commEntries.Count > MaxCommEntries)
                 _commEntries.RemoveAt(0);
             if (info.Channel == Core.CommMessageChannel.Private && !string.IsNullOrWhiteSpace(info.Sender))
+            {
                 _commPrivateTarget = info.Sender;
+                if (owner != null) owner.CommPrivateTarget = info.Sender;
+            }
+            if (owner != null && _commandDeckConsoles.TryGetValue(owner.Id, out var console))
+                console.RefreshComm(info.Channel);
             if (!PrepareMtcTabVisualRefresh())
                 return;
             RefreshCommComposerState();
-            RefreshCommWindowText();
+            RefreshCommWindowText(info.Channel);
         });
 
         return true;
@@ -990,9 +1048,11 @@ public partial class MainWindow
             _commEntries.Add(new CommEntry(Core.CommMessageChannel.Event, string.Empty, eventText, IsLocal: false, DateTime.Now));
             if (_commEntries.Count > MaxCommEntries)
                 _commEntries.RemoveAt(0);
+            if (owner != null && _commandDeckConsoles.TryGetValue(owner.Id, out var console))
+                console.RefreshComm(Core.CommMessageChannel.Event);
             if (!PrepareMtcTabVisualRefresh())
                 return;
-            RefreshCommWindowText();
+            RefreshCommWindowText(Core.CommMessageChannel.Event);
         });
 
         return true;
@@ -1047,35 +1107,51 @@ public partial class MainWindow
         new(@"^Probe (?:Destroyed|Self Destructs)!?$", RegexOptions.Compiled | RegexOptions.IgnoreCase),
     ];
 
-    private void RefreshCommWindowText()
+    private void RefreshCommWindowText(Core.CommMessageChannel? changedChannel = null)
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            PostToCurrentMtcTabSession(RefreshCommWindowText, DispatcherPriority.Background);
+            PostToCurrentMtcTabSession(() => RefreshCommWindowText(changedChannel), DispatcherPriority.Background);
             return;
         }
 
-        if (!PrepareMtcTabVisualRefresh())
+        if (!PrepareMtcTabVisualRefresh() || !_commWindowVisible)
             return;
 
-        UpdateCommTextBlock(_commFedTextBlock, _commFedScrollViewer, Core.CommMessageChannel.FedComm);
-        UpdateCommTextBlock(_commSubspaceTextBlock, _commSubspaceScrollViewer, Core.CommMessageChannel.Subspace);
-        UpdateCommTextBlock(_commPrivateTextBlock, _commPrivateScrollViewer, Core.CommMessageChannel.Private);
-        UpdateCommTextBlock(_commEventsTextBlock, _commEventsScrollViewer, Core.CommMessageChannel.Event);
-        UpdateCommTextBlock(_deckCommFedTextBlock, _deckCommFedScrollViewer, Core.CommMessageChannel.FedComm);
-        UpdateCommTextBlock(_deckCommSubspaceTextBlock, _deckCommSubspaceScrollViewer, Core.CommMessageChannel.Subspace);
-        UpdateCommTextBlock(_deckCommPrivateTextBlock, _deckCommPrivateScrollViewer, Core.CommMessageChannel.Private);
-        UpdateCommTextBlock(_deckCommEventsTextBlock, _deckCommEventsScrollViewer, Core.CommMessageChannel.Event);
+        if (changedChannel is null or Core.CommMessageChannel.FedComm)
+        {
+            UpdateCommTextBlock(_commFedTextBlock, _commFedScrollViewer, Core.CommMessageChannel.FedComm);
+            UpdateCommTextBlock(_deckCommFedTextBlock, _deckCommFedScrollViewer, Core.CommMessageChannel.FedComm);
+        }
+        if (changedChannel is null or Core.CommMessageChannel.Subspace)
+        {
+            UpdateCommTextBlock(_commSubspaceTextBlock, _commSubspaceScrollViewer, Core.CommMessageChannel.Subspace);
+            UpdateCommTextBlock(_deckCommSubspaceTextBlock, _deckCommSubspaceScrollViewer, Core.CommMessageChannel.Subspace);
+        }
+        if (changedChannel is null or Core.CommMessageChannel.Private)
+        {
+            UpdateCommTextBlock(_commPrivateTextBlock, _commPrivateScrollViewer, Core.CommMessageChannel.Private);
+            UpdateCommTextBlock(_deckCommPrivateTextBlock, _deckCommPrivateScrollViewer, Core.CommMessageChannel.Private);
+        }
+        if (changedChannel is null or Core.CommMessageChannel.Event)
+        {
+            UpdateCommTextBlock(_commEventsTextBlock, _commEventsScrollViewer, Core.CommMessageChannel.Event);
+            UpdateCommTextBlock(_deckCommEventsTextBlock, _deckCommEventsScrollViewer, Core.CommMessageChannel.Event);
+        }
     }
 
-    private void UpdateCommTextBlock(TextBlock? textBlock, ScrollViewer? scrollViewer, Core.CommMessageChannel channel)
+    private void UpdateCommTextBlock(SelectableTextBlock? textBlock, ScrollViewer? scrollViewer, Core.CommMessageChannel channel)
+        => UpdateCommTextBlock(textBlock, scrollViewer, channel, _commEntries);
+
+    private static void UpdateCommTextBlock(SelectableTextBlock? textBlock, ScrollViewer? scrollViewer,
+        Core.CommMessageChannel channel, IReadOnlyList<CommEntry> entries)
     {
         if (textBlock == null)
             return;
 
         textBlock.Inlines?.Clear();
         bool first = true;
-        foreach (CommEntry entry in _commEntries.Where(entry => entry.Channel == channel))
+        foreach (CommEntry entry in entries.Where(entry => entry.Channel == channel))
         {
             if (!first)
                 textBlock.Inlines?.Add(new LineBreak());
@@ -2194,6 +2270,7 @@ public partial class MainWindow
         _deckValSector.Text = _valSector.Text;
         ApplyCurrentSectorMslStyle(currentSectorMsl);
         _sectorBustIndicator.IsVisible = currentSectorBusted;
+        _deckSectorBustIndicator.IsVisible = currentSectorBusted;
         _valTurns.Text     = turnsDisplay;
         _deckValTurns.Text = _valTurns.Text;
         _valExper.Text     = _state.Experience.ToString("N0");
@@ -2290,11 +2367,14 @@ public partial class MainWindow
     }
 
     private bool IsCurrentSectorBusted()
+        => IsSectorBusted(_sessionDb, _state.Sector);
+
+    internal static bool IsSectorBusted(Core.ModDatabase? database, int sector)
     {
-        if (_sessionDb == null || _state.Sector <= 0)
+        if (database is not { IsOpen: true } || sector <= 0)
             return false;
 
-        string value = _sessionDb.GetSectorVar(_state.Sector, "BUSTED");
+        string value = database.GetSectorVar(sector, "BUSTED");
         return !string.IsNullOrWhiteSpace(value) &&
             !string.Equals(value, "0", StringComparison.OrdinalIgnoreCase);
     }

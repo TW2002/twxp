@@ -23,20 +23,32 @@ internal sealed class GameAgentConfigWindow : Window
     private static readonly IBrush AccentBorder = new SolidColorBrush(Color.FromRgb(18, 214, 214));
 
     private readonly AppPreferences _preferences;
+    private readonly AppPreferences _draft;
     private readonly ComboBox _providerCombo;
     private readonly TextBox _connectionBox;
+    private readonly TextBox _twxdbPortBox;
     private readonly ComboBox _modelCombo;
     private readonly ComboBox _contextCombo;
+    private readonly ComboBox _computeCombo;
+    private readonly ComboBox _automationCombo;
     private readonly TextBlock _connectionLabel;
     private readonly TextBlock _statusText;
+    private GameAgentProviderChoice? _loadedProvider;
+    private int _modelRefreshRevision;
+    private static readonly ComputeChoice[] ComputeChoices =
+    [
+        new(AppPreferences.GameAgentComputeAuto, "Auto (default)"),
+        new(AppPreferences.GameAgentComputeCpu, "CPU only"),
+    ];
 
-    public GameAgentConfigWindow(AppPreferences preferences)
+    public GameAgentConfigWindow(AppPreferences preferences, Control? gameDetails = null)
     {
         _preferences = preferences;
+        _draft = preferences.CreateGameAgentDraft();
 
-        Title = "Configure Game Agent";
-        Width = 620;
-        Height = 390;
+        Title = gameDetails == null ? "Configure MTC Assistant (All Games)" : "MTC Assistant Settings";
+        Width = gameDetails == null ? 620 : 650;
+        Height = gameDetails == null ? 485 : 650;
         MinWidth = 560;
         MinHeight = 340;
         Background = BgWindow;
@@ -44,30 +56,31 @@ internal sealed class GameAgentConfigWindow : Window
 
         _providerCombo = BuildCombo(220);
         _providerCombo.ItemsSource = GameAgentProviders.Choices;
-        _providerCombo.SelectedItem = GameAgentProviders.Find(_preferences.GameAgentProvider);
+        _providerCombo.SelectedItem = GameAgentProviders.Find(_draft.GameAgentProvider);
         _providerCombo.SelectionChanged += (_, _) => _ = OnProviderChangedAsync();
 
         _connectionBox = BuildTextBox();
         _connectionLabel = BuildLabel("Port");
+        _twxdbPortBox = BuildTextBox();
+        _twxdbPortBox.Text = _draft.GameAgentTwxdbPort.ToString();
+        _automationCombo = BuildCombo(220);
+        _automationCombo.ItemsSource = new[] { "Ask (approve commands)", "Full automation" };
+        _automationCombo.SelectedIndex = _draft.GameAgentFullAutomation ? 1 : 0;
+        Avalonia.Automation.AutomationProperties.SetName(_automationCombo, "Automation mode");
+        ToolTip.SetTip(_automationCombo, "Full automation can submit one validated Mombot command for an explicit action request without another click.");
 
         _modelCombo = BuildCombo(320);
 
         _contextCombo = BuildCombo(160);
         _contextCombo.ItemsSource = BuildContextLimitChoices();
-        _contextCombo.SelectedItem = FindContextLimitChoice(_preferences.GameAgentContextLimitCharacters);
+        _contextCombo.SelectedItem = FindContextLimitChoice(_draft.GameAgentContextLimitCharacters);
+        _computeCombo = BuildCombo(185);
+        _computeCombo.ItemsSource = ComputeChoices;
+        _computeCombo.SelectedItem = ComputeChoices.First(choice => choice.Id == _draft.GameAgentCompute);
+        Avalonia.Automation.AutomationProperties.SetName(_computeCombo, "Bundled inference");
 
         var refreshButton = BuildActionButton("Refresh", primary: false);
         refreshButton.Click += async (_, _) => await RefreshModelsAsync();
-
-        var saveButton = BuildActionButton("Save", primary: true);
-        saveButton.Click += (_, _) =>
-        {
-            SaveToPreferences();
-            Close(true);
-        };
-
-        var cancelButton = BuildActionButton("Cancel", primary: false);
-        cancelButton.Click += (_, _) => Close(false);
 
         _statusText = new TextBlock
         {
@@ -75,10 +88,31 @@ internal sealed class GameAgentConfigWindow : Window
             TextWrapping = TextWrapping.Wrap,
         };
 
+        var saveButton = BuildActionButton("Save", primary: true);
+        Closing += (_, e) => e.Cancel = !saveButton.IsEnabled;
+        saveButton.Click += async (_, _) =>
+        {
+            saveButton.IsEnabled = false;
+            try
+            {
+                await SaveToPreferencesAsync();
+                saveButton.IsEnabled = true;
+                Close(true);
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                _statusText.Text = $"Could not save shared Assistant settings: {ex.Message}";
+                saveButton.IsEnabled = true;
+            }
+        };
+
+        var cancelButton = BuildActionButton("Cancel", primary: false);
+        cancelButton.Click += (_, _) => Close(false);
+
         var form = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("130,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("155,*"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"),
             ColumnSpacing = 12,
             RowSpacing = 12,
         };
@@ -99,7 +133,13 @@ internal sealed class GameAgentConfigWindow : Window
         }.WithColumn(1).WithRow(2));
         form.Children.Add(BuildLabel("Max Context").WithColumn(0).WithRow(3));
         form.Children.Add(_contextCombo.WithColumn(1).WithRow(3));
-        form.Children.Add(_statusText.WithColumn(0).WithRow(5));
+        form.Children.Add(BuildLabel("TWXDB Port").WithColumn(0).WithRow(4));
+        form.Children.Add(_twxdbPortBox.WithColumn(1).WithRow(4));
+        form.Children.Add(BuildLabel("Bundled inference").WithColumn(0).WithRow(5));
+        form.Children.Add(_computeCombo.WithColumn(1).WithRow(5));
+        form.Children.Add(BuildLabel("Automation").WithColumn(0).WithRow(6));
+        form.Children.Add(_automationCombo.WithColumn(1).WithRow(6));
+        form.Children.Add(_statusText.WithColumn(0).WithRow(7));
         Grid.SetColumnSpan(_statusText, 2);
 
         var buttons = new StackPanel
@@ -110,6 +150,13 @@ internal sealed class GameAgentConfigWindow : Window
             Children = { cancelButton, saveButton },
         };
 
+        var settings = new StackPanel { Spacing = 16, Children = { form } };
+        if (gameDetails != null) settings.Children.Add(gameDetails);
+        buttons.Margin = new Thickness(0, 12, 0, 0);
+        var layout = new DockPanel
+        {
+            Children = { buttons.WithDock(Dock.Bottom), new ScrollViewer { Content = settings } },
+        };
         Content = new Border
         {
             Margin = new Thickness(16),
@@ -118,11 +165,7 @@ internal sealed class GameAgentConfigWindow : Window
             BorderBrush = AccentBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
-            Child = new StackPanel
-            {
-                Spacing = 16,
-                Children = { form, buttons },
-            },
+            Child = layout,
         };
 
         LoadProviderValues();
@@ -131,6 +174,9 @@ internal sealed class GameAgentConfigWindow : Window
 
     private async System.Threading.Tasks.Task OnProviderChangedAsync()
     {
+        _modelRefreshRevision++;
+        if (_loadedProvider is { } previous)
+            CaptureProvider(previous);
         LoadProviderValues();
         GameAgentProviderChoice provider = GetSelectedProvider();
         if (provider.UsesApiKey)
@@ -151,6 +197,7 @@ internal sealed class GameAgentConfigWindow : Window
     private void LoadProviderValues()
     {
         GameAgentProviderChoice provider = GetSelectedProvider();
+        _loadedProvider = provider;
         _connectionLabel.Text = provider.UsesApiKey ? "API Key" : "Port";
         _connectionLabel.IsVisible = provider.UsesPort || provider.UsesApiKey;
         _connectionBox.IsVisible = provider.UsesPort || provider.UsesApiKey;
@@ -158,24 +205,18 @@ internal sealed class GameAgentConfigWindow : Window
 
         _connectionBox.Text = provider.Id switch
         {
-            "ollama" => AppPreferences.NormalizeGameAgentPort(_preferences.GameAgentOllamaPort, provider.DefaultPort).ToString(),
-            "lmstudio" => AppPreferences.NormalizeGameAgentPort(_preferences.GameAgentLmStudioPort, provider.DefaultPort).ToString(),
-            "openai" => _preferences.GameAgentOpenAiApiKey,
-            "anthropic" => _preferences.GameAgentAnthropicApiKey,
-            _ => string.Empty,
+            "ollama" => AppPreferences.NormalizeGameAgentPort(_draft.GameAgentOllamaPort, provider.DefaultPort).ToString(),
+            "lmstudio" => AppPreferences.NormalizeGameAgentPort(_draft.GameAgentLmStudioPort, provider.DefaultPort).ToString(),
+            _ => _draft.GetGameAgentApiKey(provider.Id),
         };
 
         string saved = ResolveProviderModel(provider.Id);
         _modelCombo.ItemsSource = string.IsNullOrWhiteSpace(saved) ? [] : new[] { saved };
         _modelCombo.SelectedIndex = string.IsNullOrWhiteSpace(saved) ? -1 : 0;
         _modelCombo.IsEnabled = provider.Id != "local";
-        _statusText.Text = provider.Id switch
-        {
-            "local" => "Local observer does not use external model settings.",
-            "openai" or "anthropic" when string.IsNullOrWhiteSpace(_connectionBox.Text) =>
-                $"Enter a {provider.Label} API key, then click Refresh to load models.",
-            _ => string.Empty,
-        };
+        _statusText.Text = provider.UsesApiKey && string.IsNullOrWhiteSpace(_connectionBox.Text)
+            ? $"Enter a {provider.Label} API key, then click Refresh to load models."
+            : string.Empty;
     }
 
     private async System.Threading.Tasks.Task RefreshModelsAsync()
@@ -190,10 +231,12 @@ internal sealed class GameAgentConfigWindow : Window
         }
 
         string selected = _modelCombo.SelectedItem?.ToString() ?? ResolveProviderModel(provider.Id);
+        int revision = ++_modelRefreshRevision;
         try
         {
             _statusText.Text = $"Loading {provider.Label} models...";
             IReadOnlyList<string> models = await GameAgentProviders.GetAvailableModelsAsync(BuildProviderConfig(provider), CancellationToken.None);
+            if (revision != _modelRefreshRevision) return;
             if (models.Count == 0)
             {
                 _statusText.Text = $"{provider.Label} returned no models.";
@@ -208,30 +251,37 @@ internal sealed class GameAgentConfigWindow : Window
         }
         catch (Exception ex)
         {
+            if (revision != _modelRefreshRevision) return;
             _statusText.Text = $"{provider.Label} model list unavailable: {ex.Message}";
         }
     }
 
-    private void SaveToPreferences()
+    private async System.Threading.Tasks.Task SaveToPreferencesAsync()
     {
         GameAgentProviderChoice provider = GetSelectedProvider();
-        _preferences.GameAgentProvider = provider.Id;
-        if (provider.Id == "lmstudio")
-            _preferences.GameAgentLmStudioPort = ReadPort(provider.DefaultPort);
-        if (provider.Id == "ollama")
-            _preferences.GameAgentOllamaPort = ReadPort(provider.DefaultPort);
-        if (provider.Id == "openai")
-            _preferences.GameAgentOpenAiApiKey = _connectionBox.Text?.Trim() ?? string.Empty;
-        if (provider.Id == "anthropic")
-            _preferences.GameAgentAnthropicApiKey = _connectionBox.Text?.Trim() ?? string.Empty;
-        _preferences.GameAgentContextLimitCharacters = _contextCombo.SelectedItem is ContextLimitChoice context
-            ? context.Characters
-            : 16384;
+        CaptureProvider(provider);
+        _draft.GameAgentProvider = provider.Id;
+        _draft.GameAgentFullAutomation = _automationCombo.SelectedIndex == 1;
+        _draft.GameAgentTwxdbPort = int.TryParse(_twxdbPortBox.Text, out int twxdbPort)
+            ? AppPreferences.NormalizeGameAgentPort(twxdbPort, TwxdbAssistantService.DefaultPort)
+            : TwxdbAssistantService.DefaultPort;
+        _draft.GameAgentCompute = (_computeCombo.SelectedItem as ComputeChoice)?.Id ?? AppPreferences.GameAgentComputeAuto;
+        _draft.GameAgentContextLimitCharacters = _contextCombo.SelectedItem is ContextLimitChoice context
+            ? context.Characters : 16384;
+        await TwxdbAssistantService.SaveSharedSettingsAsync(_preferences, _draft);
+    }
 
+    private void CaptureProvider(GameAgentProviderChoice provider)
+    {
+        if (provider.Id == "lmstudio")
+            _draft.GameAgentLmStudioPort = ReadPort(provider.DefaultPort);
+        if (provider.Id == "ollama")
+            _draft.GameAgentOllamaPort = ReadPort(provider.DefaultPort);
+        if (provider.UsesApiKey)
+            _draft.SetGameAgentApiKey(provider.Id, _connectionBox.Text?.Trim() ?? string.Empty);
         string model = _modelCombo.SelectedItem?.ToString()?.Trim() ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(model))
-            _preferences.GameAgentProviderModels[provider.Id] = model;
-        _preferences.Save();
+            _draft.GameAgentProviderModels[provider.Id] = model;
     }
 
     private GameAgentProviderConfig BuildProviderConfig(GameAgentProviderChoice provider)
@@ -240,11 +290,7 @@ internal sealed class GameAgentConfigWindow : Window
             Provider = provider.Id,
             Model = _modelCombo.SelectedItem?.ToString() ?? ResolveProviderModel(provider.Id),
             Port = ReadPort(provider.DefaultPort),
-            ApiKey = provider.Id switch
-            {
-                "openai" or "anthropic" => _connectionBox.Text?.Trim() ?? string.Empty,
-                _ => string.Empty,
-            },
+            ApiKey = provider.UsesApiKey ? _connectionBox.Text?.Trim() ?? string.Empty : string.Empty,
         };
 
     private GameAgentProviderChoice GetSelectedProvider()
@@ -255,22 +301,7 @@ internal sealed class GameAgentConfigWindow : Window
             ? AppPreferences.NormalizeGameAgentPort(port, fallback)
             : fallback;
 
-    private string ResolveProviderModel(string provider)
-    {
-        provider = AppPreferences.NormalizeGameAgentProvider(provider);
-        if (_preferences.GameAgentProviderModels.TryGetValue(provider, out string? model) &&
-            !string.IsNullOrWhiteSpace(model))
-            return model.Trim();
-
-        return provider switch
-        {
-            "ollama" => "llama3.1",
-            "openai" => "gpt-4o-mini",
-            "anthropic" => "claude-sonnet-4-5",
-            "local" => "local-observer",
-            _ => "local-model",
-        };
-    }
+    private string ResolveProviderModel(string provider) => _draft.ResolveGameAgentModel(provider);
 
     private static IReadOnlyList<ContextLimitChoice> BuildContextLimitChoices()
     {
@@ -282,6 +313,11 @@ internal sealed class GameAgentConfigWindow : Window
 
     private static ContextLimitChoice FindContextLimitChoice(int characters)
         => new(AppPreferences.NormalizeGameAgentContextLimit(characters));
+
+    private sealed record ComputeChoice(string Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
 
     private static TextBlock BuildLabel(string text)
         => new()

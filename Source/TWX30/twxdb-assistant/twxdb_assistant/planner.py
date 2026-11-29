@@ -5,14 +5,16 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 from .executor import PlanError
+from .plan_schema import matches_schema, plan_schema
 from .prompt import SYSTEM_PROMPT
 
 
@@ -41,18 +43,36 @@ def _free_port() -> int:
 
 
 @contextmanager
-def local_server(model: Path, executable: Path | None = None) -> Iterator[str]:
-    port = _free_port()
+def local_server(
+    model: Path, executable: Path | None = None, *, compute: str = "auto", gpu_executable: Path | None = None
+) -> Iterator[str]:
     server = executable or Path(os.environ.get("TWXDB_LLAMA_SERVER", "llama-server"))
+    with ExitStack() as stack:
+        endpoint = None
+        if compute != "cpu":
+            try:
+                endpoint = stack.enter_context(_start_server(model, gpu_executable or server, "auto", 10))
+            except (OSError, PlanError) as exc:
+                print(f"TWXDB Assistant: automatic accelerator startup failed ({exc}); retrying on CPU", file=sys.stderr, flush=True)
+        if endpoint is None:
+            endpoint = stack.enter_context(_start_server(model, server, "cpu", 30))
+        yield endpoint
+
+
+@contextmanager
+def _start_server(model: Path, server: Path, compute: str, startup_seconds: float) -> Iterator[str]:
+    port = _free_port()
+    offload = ["--device", "none", "--n-gpu-layers", "0"] if compute == "cpu" else ["--n-gpu-layers", "auto"]
     process = subprocess.Popen(
-        [str(server), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", "4096", "-np", "1"],
+        [str(server), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", "4096", "-np", "1", *offload],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         cwd=str(server.parent) if server.parent != Path(".") else None,
     )
     health = f"http://127.0.0.1:{port}/health"
     try:
-        for _ in range(120):
+        deadline = time.monotonic() + startup_seconds
+        while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise PlanError("llama-server exited while loading the GGUF")
             try:
@@ -71,6 +91,7 @@ def local_server(model: Path, executable: Path | None = None) -> Iterator[str]:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
+                process.wait()
 
 
 def request_plan(
@@ -81,12 +102,18 @@ def request_plan(
 ) -> dict[str, Any]:
     from .query_plans import deterministic_plan, validate_question_plan
     known=deterministic_plan(game,question)
+    schema = plan_schema(game, question) if known is None else None
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": f"Game: {game}\nQuestion: {question}"},
     ]
     if known is not None:
         messages[1]["content"] += "\nSchema-validated interpretation of this exact question: " + json.dumps(known, separators=(",", ":")) + "\nReturn this plan unchanged if it answers the question. Do not change the game, fields, IDs, filters, or limits."
+    else:
+        messages[0]["content"] += (
+            " Use the smallest plan that answers the question. Omit optional keys and filters the question does not ask for."
+            " Filter values are plain numbers, strings, booleans, null, or lists of these for the in operator."
+        )
     body: dict[str, Any] = {
         "messages": messages,
         "temperature": 0,
@@ -95,6 +122,10 @@ def request_plan(
     }
     if model_name:
         body["model"] = model_name
+    if schema is not None:
+        body["response_format"] = {"type": "json_schema", "json_schema": {
+            "name": "twxdb_plan", "schema": schema,
+        }}
     payload = json.dumps(body).encode()
     request = urllib.request.Request(endpoint, data=payload, headers={"Content-Type": "application/json"})
     started = time.monotonic()
@@ -120,6 +151,8 @@ def request_plan(
                             'status': 'missing' if not plan.get('game') else 'mismatch'}
         plan = {**plan, 'game': game}
         if known is None:
+            if not matches_schema(plan, schema):
+                raise PlanError("I couldn't map that question to a supported database query.")
             plan = validate_question_plan(game, question, plan)
         elif plan != known:
             correction = "The SLM changed the schema-validated interpretation; exact fields and constraints were retained."

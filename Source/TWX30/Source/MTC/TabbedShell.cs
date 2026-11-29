@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -48,22 +49,20 @@ public partial class MainWindow
         public Core.GameInstance? EmbeddedServerDataSentSource { get; set; }
         public EventHandler<Core.DataReceivedEventArgs>? EmbeddedServerDataSentHandler { get; set; }
         public ConcurrentQueue<PendingDisplayChunk> PendingDisplayChunks { get; } = new();
-        public int PendingDisplayChunkCount;
-        public long PendingDisplayByteCount;
-        public object InactiveDisplaySnapshotSync { get; } = new();
+        public object DisplayIngressSync { get; } = new();
         public byte[] InactiveDisplaySnapshotBuffer { get; set; } = Array.Empty<byte>();
         public int InactiveDisplaySnapshotStart;
         public int InactiveDisplaySnapshotLength;
+        public int PendingDisplayChunkCount;
+        public long PendingDisplayByteCount;
         public ConcurrentQueue<byte[]> PendingSessionLogChunks { get; } = new();
         public int PendingSessionLogChunkCount;
         public long PendingSessionLogByteCount;
         public object TerminalDisplayArtifactSync { get; } = new();
-        public object TerminalBufferSync { get; } = new();
         public List<byte[]> PausedTerminalChunks { get; } = [];
         public int PausedTerminalChunkCount;
         public long PausedTerminalByteCount;
         public int DisplayDrainScheduled;
-        public int InactiveDisplayDrainScheduled;
         public long LastDisplayDrainTicks;
         public DispatcherTimer? DisplayDrainTimer { get; set; }
         public bool DisplayDrainTimerWired { get; set; }
@@ -98,9 +97,15 @@ public partial class MainWindow
         public int DeckConsoleVisible;
         public Core.NativeHaggleEngine StandaloneNativeHaggle { get; init; } = null!;
         public MTC.mombot.mombotService Mombot { get; init; } = null!;
+        public Task MombotLocalDispatchTail { get; set; } = Task.CompletedTask;
+        public long LastSchedulerGameInputTicks;
         public string TelnetScriptInputBuffer { get; set; } = string.Empty;
         public PythonScriptRunner PythonScripts { get; init; } = null!;
         public GameAgentRuntime GameAgent { get; init; } = null!;
+        public MtcJsonRpcServer? JsonRpcServer { get; set; }
+        public bool JsonRpcEnabled { get; set; }
+        public string JsonRpcGameName { get; set; } = string.Empty;
+        public string JsonRpcLastError { get; set; } = string.Empty;
         public Action<byte[]>? TerminalInputHandler { get; set; }
         public OpenTwMapFrameFilter TerminalMapFrameFilter { get; } = new();
         public OpenTwMapFrameFilter ScriptMapFrameFilter { get; } = new();
@@ -111,6 +116,7 @@ public partial class MainWindow
         public CancellationTokenSource? OpenTwMapSyncCancellation { get; set; }
         public OpenTwInitialSyncGate OpenTwInitialSyncGate { get; } = new();
         public OpenTwMapProbe OpenTwMapProbe { get; } = new();
+        public GameTimeZoneDetector GameTimeZone { get; } = new();
         public int OpenTwMapSyncRunning;
         public List<CommEntry> CommEntries { get; } = [];
         public bool CommWindowVisible { get; set; }
@@ -199,6 +205,8 @@ public partial class MainWindow
         public MacroPlayDialog? QuickMacroPlayWindow { get; set; }
         public QuickMacroPlayOverlay? QuickMacroPlayOverlay { get; set; }
         public GameAgentWindow? GameAgentWindow { get; set; }
+        public string AssistantGameName { get; set; } = string.Empty;
+        public bool AssistantPopupOpen { get; set; }
         public GameAgentReplayWindow? GameAgentReplayWindow { get; set; }
         public TerminalRecordingPlaybackWindow? RecordingPlaybackWindow { get; set; }
         public bool NotesPanelVisible { get; set; }
@@ -210,8 +218,6 @@ public partial class MainWindow
         public string NotesStatus { get; set; } = string.Empty;
         public string LastGameAgentShipStatusSignature { get; set; } = string.Empty;
         public DateTime LastGameAgentShipStatusUtc { get; set; } = DateTime.MinValue;
-        public string LastGameAgentServerEventSignature { get; set; } = string.Empty;
-        public DateTime LastGameAgentServerEventUtc { get; set; } = DateTime.MinValue;
         public List<Window> AuxiliaryWindows { get; } = [];
     }
 
@@ -410,7 +416,7 @@ public partial class MainWindow
         tab.ScriptWindowPopups.SetEnabled(!_appPrefs.ScriptWindowsInsideMtc);
         InitializeOpenTwMapSync(tab);
 
-        tab.GameAgent.EventRecorded += evt => _jsonRpcServer?.PublishGameAgentEvent(evt);
+        tab.GameAgent.EventRecorded += evt => tab.JsonRpcServer?.PublishGameAgentEvent(evt);
         tab.PythonScripts.EventRecorded += evt =>
         {
             Dispatcher.UIThread.Post(() =>
@@ -423,6 +429,7 @@ public partial class MainWindow
         {
             tab.TerminalRecorder?.RecordOutput(bytes, offset, length);
         };
+        tab.Telnet.DisplayApplicationData = bytes => EnqueueDisplayChunk(tab, bytes);
         tab.TerminalInputHandler = bytes =>
         {
             RecordMtcPerf(tab, "terminal.input.chunks");
@@ -477,6 +484,7 @@ public partial class MainWindow
 
         tab.Telnet.Connected += () =>
         {
+            tab.GameTimeZone.Reset(DateTimeOffset.Now);
             ResetOpenTwMapSync(tab);
             RecordMtcUiPost(tab, "telnet.connected", DispatcherPriority.Background);
             Dispatcher.UIThread.Post(() =>
@@ -488,6 +496,7 @@ public partial class MainWindow
 
         tab.Telnet.Disconnected += () =>
         {
+            tab.GameTimeZone.Clear();
             CancelOpenTwMapSync(tab);
             RecordMtcUiPost(tab, "telnet.disconnected", DispatcherPriority.Background);
             Dispatcher.UIThread.Post(() =>
@@ -529,6 +538,7 @@ public partial class MainWindow
         {
             string safeAnsiLine = ansiLine ?? string.Empty;
             string safeStrippedLine = strippedLine ?? string.Empty;
+            tab.GameTimeZone.Observe(safeStrippedLine);
             ObserveOpenTwMapSyncLine(tab, safeStrippedLine);
             RecordMtcPerf(tab, "telnet.ansi.lines");
             RecordMtcPerf(tab, "telnet.ansi.bytes", safeAnsiLine.Length);
@@ -545,6 +555,8 @@ public partial class MainWindow
                     ObserveMtcTabMombotServerLine(tab, safeStrippedLine);
                     ScheduleNativeMombotStartupWatch(tab);
                     ProcessStandaloneNativeHaggleLine(tab, safeStrippedLine);
+                    if (!MtcPerfSwitches.DisableAgent)
+                        ObserveGameAgentServerLine(tab, safeStrippedLine, safeAnsiLine);
                 });
                 return;
             }
@@ -559,7 +571,7 @@ public partial class MainWindow
                 if (MtcPerfSwitches.DisableAgent)
                     RecordMtcSubsystemSkipped(tab, "agent");
                 else
-                    ObserveGameAgentServerLine(safeStrippedLine, safeAnsiLine, isPrompt: LooksLikeAgentPrompt(safeStrippedLine));
+                    ObserveGameAgentServerLine(tab, safeStrippedLine, safeAnsiLine);
                 ObserveOnlinePlayersLine(safeStrippedLine);
                 if (!HandlePotentialCommLine(safeAnsiLine))
                     HandlePotentialGameEventLine(safeStrippedLine, safeAnsiLine);
@@ -1005,8 +1017,6 @@ public partial class MainWindow
         CaptureNotesState(tab);
         tab.LastGameAgentShipStatusSignature = _lastGameAgentShipStatusSignature;
         tab.LastGameAgentShipStatusUtc = _lastGameAgentShipStatusUtc;
-        tab.LastGameAgentServerEventSignature = _lastGameAgentServerEventSignature;
-        tab.LastGameAgentServerEventUtc = _lastGameAgentServerEventUtc;
     }
 
     private bool IsMtcTabSessionCurrentlyBound(MtcTabPrototype tab)
@@ -1129,8 +1139,6 @@ public partial class MainWindow
         _awaitingComputerShipTypeLine = tab.AwaitingComputerShipTypeLine;
         _lastGameAgentShipStatusSignature = tab.LastGameAgentShipStatusSignature;
         _lastGameAgentShipStatusUtc = tab.LastGameAgentShipStatusUtc;
-        _lastGameAgentServerEventSignature = tab.LastGameAgentServerEventSignature;
-        _lastGameAgentServerEventUtc = tab.LastGameAgentServerEventUtc;
         _boundMtcTab = tab;
 
         BindNotesState(tab);
@@ -1846,12 +1854,12 @@ public partial class MainWindow
     }
 
     private static string GetMtcTabGameIdentity(MtcTabPrototype owner)
-        => NormalizeGameName(
-            !string.IsNullOrWhiteSpace(owner.EmbeddedGameName)
-                ? owner.EmbeddedGameName!
-                : !string.IsNullOrWhiteSpace(owner.EmbeddedGameConfig?.Name)
-                    ? owner.EmbeddedGameConfig!.Name
-                    : owner.State.GameName);
+        => NormalizeGameName(GetConfiguredGameName(owner.EmbeddedGameName, owner.EmbeddedGameConfig, owner.State));
+
+    private static string GetConfiguredGameName(string? embeddedName, EmbeddedGameConfig? config, GameState state)
+        => !string.IsNullOrWhiteSpace(embeddedName) ? embeddedName
+            : !string.IsNullOrWhiteSpace(config?.Name) ? config.Name
+            : state.GameName;
 
     private void CaptureLiveMtcTabShell()
     {
@@ -1878,16 +1886,27 @@ public partial class MainWindow
         if (_activeMtcTabId == tabId)
             return;
 
-        var previousTab = ActiveMtcTab;
         CaptureLiveMtcTabShell();
-        if (previousTab is not null && !IsMtcTabDeckConsoleVisible(previousTab))
-            CondensePendingDisplayChunksForInactiveTab(previousTab, "display.tab_deactivate_condense");
 
-        _activeMtcTabId = tabId;
+        var nextTab = _mtcTabs.FirstOrDefault(item => item.Id == tabId);
+        if (nextTab is not null)
+        {
+            lock (nextTab.DisplayIngressSync)
+            {
+                PromoteInactiveDisplaySnapshot(nextTab);
+                _activeMtcTabId = tabId;
+            }
+            SchedulePendingDisplayOnActivation(nextTab);
+        }
+        else
+        {
+            _activeMtcTabId = tabId;
+        }
         BindActiveMtcTabSession();
         RestoreActiveMtcTabContent();
         RefreshMtcTabStrip();
         RefreshQuickMacroOverlayVisibility();
+        RefreshGameAgentSurface();
         BringMtcTabOwnedWindowsToForeground(ActiveMtcTab);
     }
 
@@ -1943,7 +1962,19 @@ public partial class MainWindow
         {
             var next = _mtcTabs.ElementAtOrDefault(Math.Clamp(index - 1, 0, Math.Max(0, _mtcTabs.Count - 1)))
                 ?? _mtcTabs.FirstOrDefault();
-            _activeMtcTabId = next?.Id ?? 0;
+            if (next is not null)
+            {
+                lock (next.DisplayIngressSync)
+                {
+                    PromoteInactiveDisplaySnapshot(next);
+                    _activeMtcTabId = next.Id;
+                }
+                SchedulePendingDisplayOnActivation(next);
+            }
+            else
+            {
+                _activeMtcTabId = 0;
+            }
             RestoreActiveMtcTabContent();
         }
 
@@ -1989,7 +2020,7 @@ public partial class MainWindow
         {
             if (active is not null)
             {
-                RenderPendingDisplaySnapshotOnActivation(active);
+                SchedulePendingDisplayOnActivation(active);
             }
 
             BindActiveMtcTabSession();
@@ -2225,7 +2256,7 @@ public partial class MainWindow
         tab.MacroSettingsDialog = null;
         tab.QuickMacroPlayWindow = null;
         CloseQuickMacroOverlay(tab);
-        tab.GameAgentWindow = null;
+        CloseAssistantPanel(tab);
         tab.GameAgentReplayWindow = null;
         tab.RecordingPlaybackWindow = null;
 
@@ -2335,6 +2366,8 @@ public partial class MainWindow
 
     private async Task StopMtcTabSessionAsync(MtcTabPrototype tab)
     {
+        tab.JsonRpcServer?.Dispose();
+        tab.JsonRpcServer = null;
         tab.ScriptWindowPopups?.Dispose();
         Interlocked.Exchange(ref tab.EmbeddedServerConnectedState, 0);
         tab.State.Connected = false;

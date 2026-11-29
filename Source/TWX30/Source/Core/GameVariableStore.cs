@@ -38,6 +38,15 @@ public static class GameVariableStore
         CancellationToken cancellationToken = default)
     {
         Dictionary<string, string> normalized = Normalize(variables);
+        await SaveNormalizedAsync(path, normalized, backupPath, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task SaveNormalizedAsync(
+        string path,
+        Dictionary<string, string> normalized,
+        string? backupPath = null,
+        CancellationToken cancellationToken = default)
+    {
         string json = JsonSerializer.Serialize(normalized, JsonOptions);
         await SafeJsonFile.WriteAllTextAtomicAsync(path, json, backupPath, cancellationToken)
             .ConfigureAwait(false);
@@ -168,7 +177,7 @@ public sealed class DebouncedGameVariableStore
     }
 
     private static Task SaveSnapshotAsync(PendingVariableSave save)
-        => GameVariableStore.SaveAsync(save.Path, save.Variables, save.BackupPath);
+        => GameVariableStore.SaveNormalizedAsync(save.Path, save.Variables, save.BackupPath);
 
     private sealed record PendingVariableSave(
         string Path,

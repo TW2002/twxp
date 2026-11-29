@@ -531,7 +531,7 @@ public partial class MainWindow
         }
 
         string currentLine = NormalizeMombotPromptComparisonValue(
-            Core.ScriptRef.GetCurrentLine(CurrentMombotRuntimeContext()));
+            NativeMombotStartupBridge.GetServerLine(CurrentMombotRuntimeContext()));
         if (!MombotPromptClassifier.CanStartStartup(currentLine, IsNativeMombotStartupOwnerScriptLoaded()))
             return;
 
@@ -572,7 +572,7 @@ public partial class MainWindow
 
     private bool IsNativeMombotStartupReadyAtCurrentPrompt()
         => MombotPromptClassifier.CanStartStartup(
-            NormalizeMombotPromptComparisonValue(Core.ScriptRef.GetCurrentLine(CurrentMombotRuntimeContext())),
+            NormalizeMombotPromptComparisonValue(NativeMombotStartupBridge.GetServerLine(CurrentMombotRuntimeContext())),
             IsNativeMombotStartupOwnerScriptLoaded());
 
     private async Task FinalizeNativeMombotStartupAsync()
@@ -611,6 +611,7 @@ public partial class MainWindow
             }
 
             _mombotStartupDataGatherRunning = false;
+            Core.GlobalModules.DebugLog($"[MTC.NativeBotStart] completing startup at server prompt '{NativeMombotStartupBridge.GetServerLine(CurrentMombotRuntimeContext())}'\n");
             _mombotStartupPostInitPending = false;
             LoadMombotStartupScripts();
             await SendMombotStartupAnnouncementsAsync();
