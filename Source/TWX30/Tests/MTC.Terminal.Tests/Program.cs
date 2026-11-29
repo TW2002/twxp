@@ -46,5 +46,14 @@ Check(100);
 terminal.IsConnected = false;
 Press(Key.PageDown);
 Check(77);
+Press(Key.End);
+Check(0);
+Press(Key.PageUp);
+Check(23);
+terminal.IsConnected = true;
+Press(Key.End);
+Check(0);
+Press(Key.End);
+Check(0);
 
-Console.WriteLine("PASS Page Up/Down navigate local scrollback without sending game input");
+Console.WriteLine("PASS Page Up, Page Down, and End navigate local scrollback without sending game input");

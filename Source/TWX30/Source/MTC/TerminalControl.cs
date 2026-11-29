@@ -695,12 +695,12 @@ public class TerminalControl : Control
         bool primaryModifier = e.KeyModifiers.HasFlag(KeyModifiers.Control) ||
                                e.KeyModifiers.HasFlag(KeyModifiers.Meta);
 
-        if (e.KeyModifiers == KeyModifiers.None && e.Key is Key.PageUp or Key.PageDown)
+        if (e.KeyModifiers == KeyModifiers.None && e.Key is Key.PageUp or Key.PageDown or Key.End)
         {
             SyncScrollAnchorToLatest();
             int page = Math.Max(1, _buffer.Rows - 1);
             int delta = e.Key == Key.PageUp ? page : -page;
-            _scrollOffset = Math.Clamp(_scrollOffset + delta, 0, _buffer.ScrollbackCount);
+            _scrollOffset = e.Key == Key.End ? 0 : Math.Clamp(_scrollOffset + delta, 0, _buffer.ScrollbackCount);
             _scrollAccumulator = 0;
             ShowScrollbar();
             InvalidateVisual();

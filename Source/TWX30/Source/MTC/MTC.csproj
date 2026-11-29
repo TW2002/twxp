@@ -7,10 +7,10 @@
     <Nullable>enable</Nullable>
     <RootNamespace>MTC</RootNamespace>
     <AssemblyName>MTC</AssemblyName>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Authors>Matt Mosley (reaper)</Authors>
     <Company>TWXProxy</Company>
-    <Product>Mayhem Tradewars Client 1.1</Product>
+    <Product>Mayhem Tradewars Client 1.2</Product>
     <Description>Cross-platform terminal emulation client for Trade Wars 2002</Description>
     <Copyright>Copyright (C) 2026 Matt Mosley - Licensed under GPL v2+</Copyright>
     <!-- Avalonia requires this to suppress WinExe warning on non-Windows -->
@@ -63,6 +63,7 @@
     <InternalsVisibleTo Include="MTC.DisplayPipeline.Tests" />
     <InternalsVisibleTo Include="MTC.ReleaseNotes.Tests" />
     <InternalsVisibleTo Include="MTC.Scheduler.Tests" />
+    <InternalsVisibleTo Include="MTC.Update.Tests" />
   </ItemGroup>
 
 </Project>

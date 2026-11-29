@@ -26,7 +26,13 @@ if [[ -f "${BUILD_INFO_FILE}" ]]; then
   )"
 fi
 
-if [[ "${CURRENT_PACKAGE_VERSION}" != "${PACKAGE_VERSION}" || ! "${CURRENT_BUILD_NUMBER}" =~ ^[0-9]{4}$ ]]; then
+if [[ -n "${MTC_BUILD_NUMBER:-}" ]]; then
+  if [[ ! "${MTC_BUILD_NUMBER}" =~ ^[0-9]{4}$ || "${MTC_BUILD_NUMBER}" == "0000" ]]; then
+    echo "MTC_BUILD_NUMBER must be a four-digit build number from 0001 to 9999." >&2
+    exit 1
+  fi
+  NEXT_BUILD_NUMBER=$((10#${MTC_BUILD_NUMBER}))
+elif [[ "${CURRENT_PACKAGE_VERSION}" != "${PACKAGE_VERSION}" || ! "${CURRENT_BUILD_NUMBER}" =~ ^[0-9]{4}$ ]]; then
   NEXT_BUILD_NUMBER=100
 else
   NEXT_BUILD_NUMBER=$((10#${CURRENT_BUILD_NUMBER} + 1))

@@ -2,8 +2,9 @@
   "schemaVersion": 1,
   "releases": {
     "stable": {
-      "version": "1.1.0",
-      "displayVersion": "MTC 1.1",
+      "version": "1.2.0",
+      "displayVersion": "MTC 1.2",
+      "buildNumber": "0100",
       "notesUrl": "https://sourceforge.net/projects/twx30/files/",
       "assets": {
         "osx-arm64": {
@@ -39,8 +40,9 @@
       }
     },
     "beta": {
-      "version": "1.1.0",
-      "displayVersion": "MTC 1.1",
+      "version": "1.2.0",
+      "displayVersion": "MTC 1.2",
+      "buildNumber": "0100",
       "notesUrl": "https://sourceforge.net/projects/twx30/files/",
       "assets": {
         "osx-arm64": {
@@ -76,8 +78,9 @@
       }
     },
     "dev": {
-      "version": "1.1.0",
-      "displayVersion": "MTC 1.1",
+      "version": "1.2.0",
+      "displayVersion": "MTC 1.2",
+      "buildNumber": "0100",
       "notesUrl": "https://sourceforge.net/projects/twx30/files/",
       "assets": {
         "osx-arm64": {

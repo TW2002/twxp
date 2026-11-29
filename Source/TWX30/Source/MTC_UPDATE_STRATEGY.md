@@ -20,6 +20,8 @@ The easiest user-facing default remains signed/notarized installers per platform
 - `Source/mtc-updates.example.json` is the source template for the published manifest.
 - `Source/build-sourceforge-bundles.sh` copies it to `bin/mtc-updates.json` during packaging.
 - `Source/publish-sourceforge-bundles.sh` uploads the installer packages and `mtc-updates.json`.
+- Match `version` and `buildNumber` to the MTC binary inside the published installers. `buildNumber` is a string, such as `"0100"`. An asset can override the release build number if packages differ. The version is compared first, then the build; older manifests without build numbers remain valid.
+- The Windows installer build reads the checked-in MTC build stamp. Set `MTC_BUILD_NUMBER` to that same four-digit number for a coordinated macOS/Linux release. Publish the manifest only after verifying that all the listed installers are available and contain the advertised version and build.
 - MTC preferences control update checks globally: enabled state, lane, cadence, and manifest URL.
 - The About menu exposes a manual `Update MTC...` check.
 - Startup checks show a banner only when an update is available.
@@ -38,6 +40,7 @@ GitHub Releases can support the same updater flow by attaching `mtc-updates.json
 
 - `osx-arm64`: Apple Silicon `.pkg`.
 - `osx-x64`: Intel macOS `.pkg`.
-- `win-x64`: Windows `.msi`.
+- `win-x64`: x64 Windows `.msi`.
+- `win-arm64`: ARM64 Windows `.msi`.
 - `linux-x64`: Debian/Ubuntu-style `.deb`.
 - `linux-rpm-x64`: Fedora/RHEL/SUSE-style `.rpm`.

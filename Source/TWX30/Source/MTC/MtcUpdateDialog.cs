@@ -163,8 +163,9 @@ internal sealed class MtcUpdateDialog : Window
             },
         };
 
-        AddDetailRow(grid, 0, "Current", MtcVersion.DisplayVersion);
-        AddDetailRow(grid, 1, "Available", result.DisplayVersion ?? result.AvailableVersion ?? "-");
+        AddDetailRow(grid, 0, "Current", MtcUpdateService.FormatBuildLabel(result.CurrentVersion, MtcVersion.BuildNumber));
+        AddDetailRow(grid, 1, "Available", MtcUpdateService.FormatBuildLabel(
+            result.DisplayVersion ?? result.AvailableVersion ?? "-", result.AvailableBuild));
         AddDetailRow(grid, 2, "Platform", platformKey);
         AddDetailRow(grid, 3, "Package", string.IsNullOrWhiteSpace(result.AssetName) ? "-" : result.AssetName);
 

@@ -23,7 +23,8 @@ internal sealed record MtcUpdateCheckResult(
     string? DisplayVersion = null,
     string? DownloadUrl = null,
     string? AssetName = null,
-    string? NotesUrl = null);
+    string? NotesUrl = null,
+    string? AvailableBuild = null);
 
 internal sealed class MtcUpdateService
 {
@@ -80,42 +81,11 @@ internal sealed class MtcUpdateService
             response.EnsureSuccessStatusCode();
             await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
             var manifest = await JsonSerializer.DeserializeAsync<MtcUpdateManifest>(stream, JsonOptions, cancellationToken).ConfigureAwait(false);
-            if (manifest == null || manifest.Releases.Count == 0)
-                return FailAndStamp(prefs, now, "Update manifest did not contain any releases.");
-
-            string lane = AppPreferences.NormalizeUpdateLane(prefs.UpdateLane);
-            if (!manifest.Releases.TryGetValue(lane, out MtcUpdateRelease? release) || release == null)
-                return FailAndStamp(prefs, now, $"Update manifest does not contain a '{lane}' release.");
-
-            string platform = GetCurrentPlatformKey();
-            if (!release.Assets.TryGetValue(platform, out MtcUpdateAsset? asset) || asset == null || string.IsNullOrWhiteSpace(asset.Url))
-                return FailAndStamp(prefs, now, $"Update manifest has no installer for {platform}.");
-
+            var result = EvaluateManifest(manifest, AppPreferences.NormalizeUpdateLane(prefs.UpdateLane), GetCurrentPlatformKey(),
+                MtcVersion.PackageVersion, MtcVersion.BuildNumber);
             prefs.UpdateLastCheckUtc = now;
             prefs.Save();
-
-            if (!IsNewerVersion(release.Version, MtcVersion.PackageVersion))
-            {
-                string current = string.IsNullOrWhiteSpace(release.DisplayVersionOrVersion)
-                    ? MtcVersion.DisplayVersion
-                    : release.DisplayVersionOrVersion;
-                return new MtcUpdateCheckResult(
-                    MtcUpdateCheckStatus.UpToDate,
-                    $"MTC is up to date ({current}).",
-                    MtcVersion.PackageVersion,
-                    release.Version,
-                    release.DisplayVersionOrVersion);
-            }
-
-            return new MtcUpdateCheckResult(
-                MtcUpdateCheckStatus.UpdateAvailable,
-                $"{release.DisplayVersionOrVersion} is available for {platform}.",
-                MtcVersion.PackageVersion,
-                release.Version,
-                release.DisplayVersionOrVersion,
-                asset.Url,
-                string.IsNullOrWhiteSpace(asset.Name) ? null : asset.Name,
-                string.IsNullOrWhiteSpace(release.NotesUrl) ? null : release.NotesUrl);
+            return result;
         }
         catch (OperationCanceledException)
         {
@@ -126,6 +96,36 @@ internal sealed class MtcUpdateService
             return FailAndStamp(prefs, now, $"Update check failed: {ex.Message}");
         }
     }
+
+    internal static MtcUpdateCheckResult EvaluateManifest(
+        MtcUpdateManifest? manifest, string lane, string platform, string currentVersion, string currentBuild)
+    {
+        MtcUpdateCheckResult Fail(string message) => new(MtcUpdateCheckStatus.Failed, message, currentVersion);
+
+        if (manifest?.Releases is not { Count: > 0 })
+            return Fail("Update manifest did not contain any releases.");
+
+        if (!manifest.Releases.TryGetValue(lane, out MtcUpdateRelease? release) || release == null)
+            return Fail($"Update manifest does not contain a '{lane}' release.");
+
+        if (release.Assets == null || !release.Assets.TryGetValue(platform, out MtcUpdateAsset? asset) ||
+            asset == null || string.IsNullOrWhiteSpace(asset.Url))
+            return Fail($"Update manifest has no installer for {platform}.");
+
+        string? build = asset.BuildNumber ?? release.BuildNumber;
+        if (!IsNewerVersion(release.Version, build, currentVersion, currentBuild))
+            return new(MtcUpdateCheckStatus.UpToDate, $"MTC is up to date ({currentVersion}, build {currentBuild}).",
+                currentVersion, release.Version, release.DisplayVersionOrVersion, AvailableBuild: build);
+
+        string available = FormatBuildLabel(release.DisplayVersionOrVersion, build);
+        return new(MtcUpdateCheckStatus.UpdateAvailable, $"{available} is available for {platform}.",
+            currentVersion, release.Version, release.DisplayVersionOrVersion, asset.Url,
+            string.IsNullOrWhiteSpace(asset.Name) ? null : asset.Name,
+            string.IsNullOrWhiteSpace(release.NotesUrl) ? null : release.NotesUrl, build);
+    }
+
+    internal static string FormatBuildLabel(string version, string? build)
+        => ParseBuildNumber(build) > 0 ? $"{version} (build {build})" : version;
 
     public static void OpenDownload(MtcUpdateCheckResult result)
     {
@@ -144,13 +144,16 @@ internal sealed class MtcUpdateService
             return RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "osx-arm64" : "osx-x64";
 
         if (OperatingSystem.IsWindows())
-            return "win-x64";
+            return GetWindowsPlatformKey(RuntimeInformation.OSArchitecture);
 
         if (OperatingSystem.IsLinux())
             return IsRpmBasedLinux() ? "linux-rpm-x64" : "linux-x64";
 
         return RuntimeInformation.RuntimeIdentifier;
     }
+
+    internal static string GetWindowsPlatformKey(Architecture architecture)
+        => $"win-{architecture.ToString().ToLowerInvariant()}";
 
     private static bool IsRpmBasedLinux()
     {
@@ -188,8 +191,14 @@ internal sealed class MtcUpdateService
         return new MtcUpdateCheckResult(MtcUpdateCheckStatus.Failed, message, MtcVersion.PackageVersion);
     }
 
-    private static bool IsNewerVersion(string? candidate, string current)
-        => ParsedVersion.Parse(candidate).CompareTo(ParsedVersion.Parse(current)) > 0;
+    private static bool IsNewerVersion(string? candidate, string? candidateBuild, string current, string currentBuild)
+    {
+        int comparison = ParsedVersion.Parse(candidate).CompareTo(ParsedVersion.Parse(current));
+        return comparison > 0 || comparison == 0 && ParseBuildNumber(candidateBuild) > ParseBuildNumber(currentBuild);
+    }
+
+    private static int ParseBuildNumber(string? build)
+        => int.TryParse(build, NumberStyles.None, CultureInfo.InvariantCulture, out int number) ? number : 0;
 
     private readonly record struct ParsedVersion(int Major, int Minor, int Patch, int PreRank, int PreNumber)
         : IComparable<ParsedVersion>
@@ -279,6 +288,9 @@ internal sealed class MtcUpdateRelease
     [JsonPropertyName("version")]
     public string Version { get; set; } = string.Empty;
 
+    [JsonPropertyName("buildNumber")]
+    public string? BuildNumber { get; set; }
+
     [JsonPropertyName("displayVersion")]
     public string DisplayVersion { get; set; } = string.Empty;
 
@@ -300,6 +312,9 @@ internal sealed class MtcUpdateRelease
 
 internal sealed class MtcUpdateAsset
 {
+    [JsonPropertyName("buildNumber")]
+    public string? BuildNumber { get; set; }
+
     [JsonPropertyName("name")]
     public string Name { get; set; } = string.Empty;
 
