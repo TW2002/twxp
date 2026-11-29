@@ -23,7 +23,7 @@ if (-not $isRunningOnWindows) {
     throw 'Build-WindowsInstaller.ps1 must be run on Windows.'
 }
 
-function Invoke-DotNetPublish {
+function Invoke-ReleaseDotNet {
     param(
         [Parameter(Mandatory = $true)]
         [string[]]$Arguments,
@@ -32,15 +32,25 @@ function Invoke-DotNetPublish {
         [string]$ErrorMessage
     )
 
-    & dotnet publish @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw $ErrorMessage
+    # The SDK resolver looks for global.json from the working directory.
+    Push-Location -LiteralPath $sourceRoot
+    try {
+        & dotnet @Arguments
+        if ($LASTEXITCODE -ne 0) {
+            throw $ErrorMessage
+        }
+    } finally {
+        Pop-Location
     }
 }
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $sourceRoot = Resolve-Path (Join-Path $scriptRoot '..\..')
 $repoRoot = Resolve-Path (Join-Path $sourceRoot '..')
+$sdkVersion = (Get-Content -LiteralPath (Join-Path $repoRoot 'global.json') -Raw | ConvertFrom-Json).sdk.version
+Write-Host "==> Checking .NET SDK ($sdkVersion)"
+Invoke-ReleaseDotNet -Arguments @('--version') -ErrorMessage "Install the .NET SDK $sdkVersion pinned in global.json."
+
 if ([string]::IsNullOrWhiteSpace($MombotReleaseSource)) {
     $MombotReleaseSource = $env:MOMBOT_RELEASE_SOURCE
 }
@@ -89,7 +99,8 @@ Get-ChildItem -LiteralPath $twxdbSource -Force |
 Copy-Item -LiteralPath (Join-Path $twxdbSource 'model\twxdb-assistant-q4_k_m.gguf') -Destination $modelsPayload
 
 Write-Host "==> Publishing MTC ($rid) - single-file self-contained"
-Invoke-DotNetPublish -Arguments @(
+Invoke-ReleaseDotNet -Arguments @(
+    'publish',
     (Join-Path $sourceRoot 'MTC\MTC.csproj'),
     '-c', $Configuration,
     '-r', $rid,
@@ -103,7 +114,8 @@ Invoke-DotNetPublish -Arguments @(
 
 Write-Host "==> Publishing TWXC ($rid) - NativeAOT"
 try {
-    Invoke-DotNetPublish -Arguments @(
+    Invoke-ReleaseDotNet -Arguments @(
+        'publish',
         (Join-Path $sourceRoot 'TWXC\TWXC.csproj'),
         '-c', $Configuration,
         '-r', $rid,
@@ -113,7 +125,8 @@ try {
     ) -ErrorMessage "TWXC NativeAOT publish failed for $rid."
 } catch {
     Write-Warning "TWXC NativeAOT publish failed for $rid. Falling back to single-file self-contained."
-    Invoke-DotNetPublish -Arguments @(
+    Invoke-ReleaseDotNet -Arguments @(
+        'publish',
         (Join-Path $sourceRoot 'TWXC\TWXC.csproj'),
         '-c', $Configuration,
         '-r', $rid,
@@ -128,7 +141,8 @@ try {
 
 Write-Host "==> Publishing TWXD ($rid) - NativeAOT"
 try {
-    Invoke-DotNetPublish -Arguments @(
+    Invoke-ReleaseDotNet -Arguments @(
+        'publish',
         (Join-Path $sourceRoot 'TWXD\TWXD.csproj'),
         '-c', $Configuration,
         '-r', $rid,
@@ -138,7 +152,8 @@ try {
     ) -ErrorMessage "TWXD NativeAOT publish failed for $rid."
 } catch {
     Write-Warning "TWXD NativeAOT publish failed for $rid. Falling back to single-file self-contained."
-    Invoke-DotNetPublish -Arguments @(
+    Invoke-ReleaseDotNet -Arguments @(
+        'publish',
         (Join-Path $sourceRoot 'TWXD\TWXD.csproj'),
         '-c', $Configuration,
         '-r', $rid,
@@ -152,7 +167,8 @@ try {
 }
 
 Write-Host "==> Publishing TWXP ($twxpRid) - single-file self-contained"
-Invoke-DotNetPublish -Arguments @(
+Invoke-ReleaseDotNet -Arguments @(
+    'publish',
     (Join-Path $sourceRoot 'TWXP\TWXP.csproj'),
     '-c', $Configuration,
     '-r', $twxpRid,
@@ -165,17 +181,15 @@ Invoke-DotNetPublish -Arguments @(
 ) -ErrorMessage "TWXP publish failed for $twxpRid."
 
 Write-Host "==> Building MSI ($Architecture)"
-dotnet build $wixProject `
-    -c $Configuration `
-    -p:InstallerPlatform=$Architecture `
-    -p:ProgramDirDefault="$ProgramDirDefault" `
-    -p:PayloadRoot="$payloadRoot" `
-    -p:EnableSourceControlManagerQueries=false `
-    -p:ContinuousIntegrationBuild=false `
-    -p:SuppressValidation=true
-if ($LASTEXITCODE -ne 0) {
-    throw "Installer build failed for $Architecture."
-}
+Invoke-ReleaseDotNet -Arguments @(
+    'build', $wixProject,
+    '-c', $Configuration,
+    "-p:InstallerPlatform=$Architecture",
+    "-p:ProgramDirDefault=$ProgramDirDefault",
+    "-p:PayloadRoot=$payloadRoot",
+    $sourceControlBuildProperties,
+    '-p:SuppressValidation=true'
+) -ErrorMessage "Installer build failed for $Architecture."
 
 $builtMsi = Join-Path $scriptRoot "bin\$Configuration\$Architecture\TWXProxy-$Architecture.msi"
 $finalMsi = Join-Path $outputRoot "TWXProxy-$Architecture.msi"

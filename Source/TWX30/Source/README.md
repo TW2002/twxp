@@ -79,16 +79,15 @@ twxd --output-dir /tmp/twxd-out myscript.cts
 
 ### TWXP
 
-- MAUI-based UI shell still included in the repository
-- currently targets `net10.0-maccatalyst`
+- Avalonia desktop app for the standalone proxy
+- targets `net10.0` on macOS, Linux, and Windows
 
 ## Building
 
 ### Prerequisites
 
-- .NET 10 SDK
-- macOS for the current `TWXP` target
-- Avalonia dependencies restored for `MTC`
+- Install the exact [.NET SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) specified by `../global.json` on your build host. SDK `10.0.115` bundles .NET `10.0.15`. `dotnet --version` from `Source/` should report that SDK.
+- MTC and TWXP use Avalonia on macOS, Linux, and Windows. NativeAOT tool builds also require a native toolchain on the build host.
 
 ### Build Everything
 
@@ -113,8 +112,8 @@ dotnet build TWXD/TWXD.csproj
 # Avalonia client
 dotnet build MTC/MTC.csproj
 
-# MAUI shell
-dotnet build TWXP/TWXP.csproj -f net10.0-maccatalyst
+# Avalonia proxy
+dotnet build TWXP/TWXP.csproj
 ```
 
 ### Publish Standalone Tool Binaries

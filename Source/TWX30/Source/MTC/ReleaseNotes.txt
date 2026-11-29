@@ -1,5 +1,6 @@
 What's new in this build
 
+- Bundles the patched .NET 10.0.15 runtime.
 - The updater recognizes newer builds of the same version and chooses native Windows x64 or ARM64 installers.
 - Page Up and Page Down browse terminal scrollback; End returns to the live console.
 - Release notes open in a separate window the first time you run each new MTC build.

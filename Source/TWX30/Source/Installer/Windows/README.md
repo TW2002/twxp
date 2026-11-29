@@ -33,9 +33,8 @@ build `mombot.zip`.
 
 Run the Windows installer build scripts on Windows with:
 
-- .NET SDK 10
-- .NET MAUI Windows workload
-- Windows SDK / Visual Studio Build Tools sufficient for MAUI Windows publish
+- The [.NET SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) pinned in TWX30's `global.json`: `10.0.115` (runtime `10.0.15`)
+- Windows SDK and Visual Studio C++ Build Tools for NativeAOT builds of `TWXC` and `TWXD`; the installer script can fall back to self-contained builds of the tools
 - internet access for first-time NuGet restore of the WiX SDK packages
 
 ## Build One Installer
@@ -59,6 +58,11 @@ tree lives somewhere else.
 ```powershell
 pwsh .\Build-AllWindowsInstallers.ps1
 ```
+
+Both MSIs use the MTC version and build stamp committed in `Source/MTC/MtcBuildInfo.cs`.
+For the `1.2.0` build `0101` release, keep the macOS and Linux builds on the same stamp
+by setting `MTC_BUILD_NUMBER=0101` when building their standalone payloads.
+Publish the update manifest only once all six installers have been verified and uploaded.
 
 ## Output
 
